@@ -25,3 +25,5 @@ The license server's secrets and customer data, the website's server settings, a
 ## License of this repository
 
 See `LICENSE`. You may read, run the engine tests and verify. You may not copy it into another product or redistribute it.
+
+This repository and the program are proprietary. They are separate from [adim.cc](https://adim.cc), whose articles and media are published under the Creative Commons license CC BY-NC-SA 4.0. That Creative Commons license does not apply to anything in this repository or to the program.
