@@ -1,0 +1,11 @@
+{
+  "siteUrl": "https://asp.adim.cc",
+  "docsUrl": "https://asp.adim.cc/docs",
+  "pricingUrl": "https://asp.adim.cc/#pricing",
+  "withdrawUrl": "https://asp.adim.cc/withdraw",
+  "manageUrl": "https://billing.stripe.com/p/login/9B6cN5aYsaeIgMR3ubejK00",
+  "supportEmail": "license@adim.cc",
+  "updatesUrl": "https://asp.adim.cc/updates",
+  "releaseKeys": ["MCowBQYDK2VwAyEAAXmDUdbxzVNr7zK+F3QINtlC00tKbUWrfCZ/zCqC/5E="],
+  "transparencyUrl": "https://asp.adim.cc/transparency"
+}

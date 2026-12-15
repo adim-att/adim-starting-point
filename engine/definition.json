@@ -1,0 +1,37 @@
+{
+  "structureVersion": 1,
+  "minAppVersion": "0.1.0",
+  "pillars": [
+    { "id": "abilities", "name": "Abilities" },
+    { "id": "principles", "name": "Principles" },
+    { "id": "goals", "name": "Goals" }
+  ],
+  "columns": [
+    { "id": "abilities.myself", "name": "Myself", "critical": true, "primary": true, "weight": 0 },
+    { "id": "abilities.home", "name": "Home", "critical": true, "weight": 25 },
+    { "id": "abilities.freedom", "name": "Freedom", "critical": true, "weight": 25 },
+    { "id": "abilities.money", "name": "Money", "critical": true, "weight": 25 },
+    { "id": "abilities.time", "name": "Time", "critical": false, "weight": 10 },
+    { "id": "abilities.resources", "name": "Resources", "critical": false, "weight": 10 },
+    { "id": "abilities.career", "name": "Career", "critical": false, "weight": 5 }
+  ],
+  "links": [
+    { "from": "abilities.home", "to": "abilities.freedom", "dependency": 0.7 },
+    { "from": "abilities.career", "to": "abilities.money", "dependency": 0.7 },
+    { "from": "abilities.money", "to": "abilities.resources", "dependency": 0.6 }
+  ],
+  "warning": { "column": "abilities.myself", "below": 50 },
+  "markers": {
+    "myselfVeryHighBelow": 50,
+    "criticalVeryHighBelow": 40,
+    "criticalHighBelow": 60,
+    "nonCriticalHighBelow": 30
+  },
+  "time": {
+    "workingCareerShare": 60,
+    "timeColumn": "abilities.time",
+    "timePenaltyPerPoint": 1,
+    "abilitiesBase": 50,
+    "abilitiesSpan": 40
+  }
+}

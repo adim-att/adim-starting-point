@@ -1,0 +1,27 @@
+# Adim Starting Point: the parts you can inspect
+
+[Adim Starting Point](https://asp.adim.cc) is a desktop to-do board for Linux, sold by subscription. The full program is not open source. This repository publishes the parts that decide whether you can trust it, so that customers, auditors and authorities can read them and check them:
+
+| Folder | What it is |
+|---|---|
+| `engine/` | The formula engine: how ratings turn into "what needs attention first". Pure functions, with tests (`cd engine && node --test`). |
+| `core/` | The data layer: data layout, migrations, snapshots and backup, the signed-update check, the offline license-token check (`verify.js`). |
+| `network/` | `NETWORK.md`: every network request the app makes, what it sends, and where. |
+| `release/` | The release tooling and the public release key, so you can verify a download. |
+| `SECURITY.md` | How to report a vulnerability. |
+| `SBOM.md` | What third-party software the app contains and under which licenses. |
+
+## What this repository lets you check
+
+1. **The app has no hidden data collection.** Search the code for `fetch(`: `core/service.js` is the only place the app talks to the network, and `network/NETWORK.md` lists every call.
+2. **Your data stays local.** Nothing in `core/` sends your lists anywhere.
+3. **Updates are safe.** `core/migrate.js` and `core/service.js` show the downgrade guard, the snapshots taken before updates and before data migrations, and the refusal to touch data that is newer than the app.
+4. **A download is genuine.** See `release/VERIFY.md`.
+
+## What is not here
+
+The license server's secrets and customer data, the website's server settings, and the user-interface code (it contains no data handling; it is the screens only) are not published. If you are a customer, auditor or authority and need to see more, write to the contact in `SECURITY.md`.
+
+## License of this repository
+
+See `LICENSE`. You may read, run the engine tests and verify. You may not copy it into another product or redistribute it.

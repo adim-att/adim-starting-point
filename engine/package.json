@@ -1,0 +1,1 @@
+{ "name": "adim-starting-point-engine", "version": "0.1.0", "type": "module", "main": "formula.js", "scripts": { "test": "node --test" } }
