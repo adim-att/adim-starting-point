@@ -2,6 +2,8 @@
 
 [Adim Starting Point](https://asp.adim.cc) is a desktop to-do board for Linux, sold by subscription. The full program is not open source. This repository publishes the parts that decide whether you can trust it, so that customers, auditors and authorities can read them and check them:
 
+**The story behind it:** [How I built Adim Starting Point](https://adim.cc/how-i-built-adim-starting-point/), where the idea came from, what it did for me, and how I built it.
+
 | Folder | What it is |
 |---|---|
 | `engine/` | The formula engine: how ratings turn into "what needs attention first". Pure functions, with tests (`cd engine && node --test`). |
