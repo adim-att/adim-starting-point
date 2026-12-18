@@ -1,6 +1,6 @@
 // The app's brain. The window talks to it through rpc(method, payload). No Electron here, so it can be tested alone.
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { join, resolve, isAbsolute } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { evaluate } from './verify.js';
 import { openStore } from './store.js';
@@ -8,6 +8,7 @@ import { newData, apply, view, needsCarryOver, effectiveDef, DATA_VERSION } from
 import { migrate, MIGRATIONS } from './migrate.js';
 import { checkForUpdate } from './update-check.js';
 import { toCSV, toJSON, parseImport } from './exporters.js';
+import { sealSync, openSync, readSyncState, SYNC_FILE, MAX_BYTES } from './syncfile.js';
 
 export const LICENSE_PUBLIC_KEYS = ['MCowBQYDK2VwAyEAo9gASMc+ZlcWl74CdaFMdl45XPr0FPRdmzdDN8pKjFI='];
 export const LICENSE_URL = 'https://license.adim.cc';
@@ -27,6 +28,10 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
   if (!lic) { lic = { token: null, deviceId: randomBytes(16).toString('hex'), label: null, lastSeen: 0 }; writeJson(licFile, lic); }
   const sec = () => Math.floor(now() / 1000);
   const saveLic = () => writeJson(licFile, lic);
+  // Errand mode (sync through a folder): which folder, which version we last saw, and whether the data is out on the phone right now.
+  const syFile = join(dir, 'sync.json');
+  let sy = readJson(syFile, { folder: null, lastRev: 0, errand: false });
+  const saveSy = () => writeJson(syFile, sy);
   const logNet = (what, ok, detail = '') => {
     const l = readJson(logFile, []); l.unshift({ ts: now(), what, ok, detail: String(detail).slice(0, 120) });
     writeJson(logFile, l.slice(0, 60));
@@ -79,13 +84,41 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
   const fullView = () => {
     needData();
     const v = view(def, data, now());
-    return { ...v, license: licState(), needsCarryOver: needsCarryOver(data, now()), carryItems: data.todos.filter((t) => t.marker === 'today' && t.state !== 'done').length, appVersion };
+    return { ...v, sync: { configured: !!sy.folder, errand: !!sy.errand }, license: licState(), needsCarryOver: needsCarryOver(data, now()), carryItems: data.todos.filter((t) => t.marker === 'today' && t.state !== 'done').length, appVersion };
   };
   const persist = (next) => {
     store.snapshot(); // one automatic snapshot per day
     data = next; store.save(data);
   };
-  const mustWrite = () => { if (!MUTATING_OK.has(licState().state)) throw new Error('read_only'); };
+  const mustWrite = () => { if (!MUTATING_OK.has(licState().state)) throw new Error('read_only'); if (sy.errand) throw new Error('errand_on'); };
+
+  // ----- sync folder helpers
+  /** The newest sync file in the folder (judged by the plain state in it), or {none:true}, or {error}. */
+  function scanFolder() {
+    let names; try { names = readdirSync(sy.folder); } catch { return { error: 'folder_missing' }; }
+    let best = null;
+    for (const n of names) {
+      if (!/^adim-starting-point.*\.json$/i.test(n)) continue;
+      try {
+        const f = join(sy.folder, n), st = statSync(f); if (!st.isFile() || st.size > MAX_BYTES) continue;
+        const file = JSON.parse(readFileSync(f, 'utf8')), state = readSyncState(file);
+        if (!best || state.rev > best.state.rev || (state.rev === best.state.rev && st.mtimeMs > best.mtime)) best = { name: n, file, state, mtime: st.mtimeMs };
+      } catch { /* not a sync file: ignore */ }
+    }
+    return best ?? { none: true };
+  }
+  function syncStatus() {
+    if (!sy.folder) return { status: 'off', errand: false, lastRev: sy.lastRev };
+    const r = scanFolder(), base = { folder: sy.folder, errand: !!sy.errand, lastRev: sy.lastRev };
+    if (r.error) return { ...base, status: 'folder_missing', remote: null };
+    const st = r.state ?? null;
+    const remote = st && { mode: st.mode, rev: st.rev, writer: st.writer, updated: st.updated, holder: st.holder };
+    const phoneBack = !!st && st.mode === 'home' && st.writer === 'phone' && st.rev > sy.lastRev;
+    const status = phoneBack ? 'apply' : sy.errand || (st && st.mode === 'errand' && st.rev > sy.lastRev) ? 'errand' : 'home';
+    return { ...base, status, remote, file: r.name ?? null };
+  }
+  const writeSync = (obj) => { const f = join(sy.folder, SYNC_FILE); writeFileSync(f + '.tmp', JSON.stringify(obj), { mode: 0o600 }); renameSync(f + '.tmp', f); };
+  const syncPass = (p) => { const x = String(p ?? ''); if (x.length < 8) throw new Error('passphrase_short'); return x; };
 
   const methods = {
     'app.config': () => cfg,
@@ -178,6 +211,52 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
       needData(); mustWrite();
       const next = parseImport(store.decode(store.readSnapshot(name)), def); // snapshots of an encrypted file need the passphrase; see note in README
       store.snapshot('before-restore'); data = next; store.save(data); return fullView();
+    },
+    // ----- errand mode: take your data out through an encrypted file in a folder that is kept in sync, and bring it back
+    'sync.state': () => syncStatus(),
+    'sync.setFolder'({ folder }) {
+      const f = String(folder ?? '');
+      if (!isAbsolute(f) || !existsSync(f) || !statSync(f).isDirectory()) throw new Error('folder_missing');
+      try { const t = join(f, '.asp-write-test'); writeFileSync(t, 'x'); unlinkSync(t); } catch { throw new Error('folder_not_writable'); }
+      sy.folder = resolve(f); saveSy(); return syncStatus();
+    },
+    async 'sync.startErrand'({ passphrase, confirm, holder }) {
+      needData(); mustWrite(); if (!sy.folder) throw new Error('sync_no_folder');
+      const pass = syncPass(passphrase), r = scanFolder(); if (r.error) throw new Error('folder_missing');
+      if (r.state?.mode === 'home' && r.state.writer === 'phone' && r.state.rev > sy.lastRev) throw new Error('sync_apply_first'); // the phone left changes that are not here yet
+      if (r.state?.mode === 'errand' && r.state.rev > sy.lastRev) throw new Error('errand_elsewhere');
+      if (r.file) await openSync(r.file, pass);                                                 // a typo must not lock you out of the file you already have: it has to match the passphrase of the file in the folder
+      else if (confirm === undefined || String(confirm) !== pass) throw new Error('passphrase_mismatch');
+      const rev = Math.max(sy.lastRev, r.state?.rev ?? 0) + 1;
+      store.snapshot('before-errand');
+      writeSync(await sealSync(data, pass, { mode: 'errand', rev, writer: 'desktop', holder: String(holder || 'Phone').slice(0, 40) }, now()));
+      sy.errand = true; sy.lastRev = rev; saveSy();
+      return { ...syncStatus(), view: fullView() };
+    },
+    /** Bring the data back. If the phone checked in, its changes replace the data here (after a snapshot). If not, nothing happens unless force:true, which keeps this computer's data and drops the phone's edits. */
+    async 'sync.bringBack'({ passphrase, force }) {
+      needData(); if (!MUTATING_OK.has(licState().state)) throw new Error('read_only'); if (!sy.folder) throw new Error('sync_no_folder');
+      const pass = syncPass(passphrase), r = scanFolder(); if (r.error) throw new Error('folder_missing');
+      const st = r.state;
+      if (st && st.mode === 'home' && st.writer === 'phone' && st.rev > sy.lastRev) {
+        const { data: remote } = await openSync(r.file, pass);
+        const next = parseImport(remote, def);
+        if (next.dataVersion > dataVersion) throw new Error('data_newer_than_app');
+        store.snapshot('before-sync-apply'); next.appVersion = appVersion; data = next; store.save(data);
+        sy.lastRev = st.rev; sy.errand = false; saveSy();
+        return { applied: true, ...syncStatus(), view: fullView() };
+      }
+      if (!force) return { applied: false, waiting: true, ...syncStatus() };
+      if (r.file) await openSync(r.file, pass);
+      const rev = Math.max(sy.lastRev, st?.rev ?? 0) + 1;
+      writeSync(await sealSync(data, pass, { mode: 'home', rev, writer: 'desktop' }, now()));
+      sy.errand = false; sy.lastRev = rev; saveSy();
+      return { applied: false, forced: true, ...syncStatus(), view: fullView() };
+    },
+    'sync.disconnect'({ deleteFile }) {
+      if (sy.errand) throw new Error('errand_on');
+      if (deleteFile && sy.folder) { try { for (const n of readdirSync(sy.folder)) if (/^adim-starting-point.*\.sync.*\.json$/i.test(n)) unlinkSync(join(sy.folder, n)); } catch { /* ignore */ } }
+      sy = { folder: null, lastRev: 0, errand: false }; saveSy(); return syncStatus();
     },
     // Protecting or unprotecting your own data file is always allowed, even when the subscription has lapsed.
     'passphrase.set'({ passphrase, confirm }) {

@@ -5,7 +5,7 @@ export const MARKERS = ['veryHigh', 'high', 'ongoing', 'today'];
 export const STATES = ['open', 'partly', 'done'];
 export const DATA_VERSION = 1;
 export const DUE_KINDS = ['before', 'by', 'on'];
-export const MAX_TEXT = 8000, MAX_NOTES = 20000; // long enough to paste a script or a list of commands
+export const MAX_TEXT = 8000, MAX_NOTES = 20000, MAX_PINNED = 5; // long enough to paste a script or a list of commands
 const uid = () => Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
 const clamp = (n, lo = 0, hi = 100) => Math.min(hi, Math.max(lo, Number.isFinite(+n) ? +n : lo));
 const str = (s, max = 500) => String(s ?? '').slice(0, max);
@@ -50,6 +50,17 @@ export function newData(def, now = Date.now()) {
     ratings, todos: [], principles: [], notes: [], log: [],
     settings: { overrides: { weights: {}, dependencies: {}, markers: {}, warningBelow: null }, day: { date: isoDay(now), careerShare: null, resolved: false } },
   };
+}
+
+/** Move one item of data[key] up or down by one place within its group, or onto the place of another item (a.to). */
+function reorder(data, key, a, group) {
+  const arr = data[key], i = arr.findIndex((x) => x.id === a.id); if (i < 0) throw new Error('not_found');
+  const g = group(arr[i]);
+  let j = -1;
+  if (a.to) { j = arr.findIndex((x) => x.id === a.to); if (j < 0) throw new Error('not_found'); if (group(arr[j]) !== g) return data; }
+  else if (a.dir === -1 || a.dir === 1) { for (let k = i + a.dir; k >= 0 && k < arr.length; k += a.dir) if (group(arr[k]) === g) { j = k; break; } if (j < 0) return data; }
+  else throw new Error('bad_order');
+  const [item] = arr.splice(i, 1); arr.splice(j, 0, item); return data;
 }
 
 /** The definition with the user's own overrides applied. */
@@ -226,7 +237,7 @@ export function apply(def, data0, action, now = Date.now()) {
       return data;
     case 'addNote': {
       const title = str(a.title, 120).trim(); if (!title) throw new Error('empty');
-      data.notes.push({ id: uid(), title, text: str(a.text, MAX_NOTES), todoId: a.todoId && find(data.todos, a.todoId) ? a.todoId : null, columnId: a.columnId && colIds.has(a.columnId) ? a.columnId : null, created: now });
+      data.notes.push({ id: uid(), title, text: str(a.text, MAX_NOTES), todoId: a.todoId && find(data.todos, a.todoId) ? a.todoId : null, columnId: a.columnId && colIds.has(a.columnId) ? a.columnId : null, created: now, pinned: false });
       return data;
     }
     case 'updateNote': {
@@ -235,9 +246,16 @@ export function apply(def, data0, action, now = Date.now()) {
       if ('text' in p) n.text = str(p.text, MAX_NOTES);
       if ('todoId' in p) n.todoId = p.todoId && find(data.todos, p.todoId) ? p.todoId : null;
       if ('columnId' in p) n.columnId = p.columnId && colIds.has(p.columnId) ? p.columnId : null;
+      if ('pinned' in p) {
+        if (p.pinned && !n.pinned && data.notes.filter((x) => x.pinned).length >= MAX_PINNED) throw new Error('too_many_pins');
+        n.pinned = !!p.pinned;
+      }
       return data;
     }
     case 'deleteNote': data.notes = data.notes.filter((n) => n.id !== a.id); return data;
+    // Changing the order of notes and principles. 'dir' moves one place up (-1) or down (1) within its group; 'to' puts it where another item is (drag and drop).
+    case 'moveNote': return reorder(data, 'notes', a, (n) => !!n.pinned); // pinned notes are one group, the others another
+    case 'movePrinciple': return reorder(data, 'principles', a, () => 0);
     case 'setColumnOrder': {
       // The order of the Abilities columns on the Board. null brings back the default order.
       if (a.order == null) { delete data.settings.columnOrder; return data; }

@@ -5,3 +5,5 @@ Permission is granted to anyone to view, download and run this code and its test
 All other rights are reserved. In particular you may not copy this code into another product or service, sell it, redistribute it, or offer a modified version of it.
 
 This code is provided "as is", without warranty of any kind. This statement does not limit any right you have under law that cannot be excluded.
+
+The one exception is `SYNC-FORMAT.md`, the written description of the sync file format, which is published under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0 license (CC BY-NC-SA 4.0). That license does not apply to the code or the program.
