@@ -19,6 +19,8 @@
 2. **Your data stays local.** Nothing in `core/` sends your lists anywhere.
 3. **Updates are safe.** `core/migrate.js` and `core/service.js` show the downgrade guard, the snapshots taken before updates and before data migrations, and the refusal to touch data that is newer than the app.
 4. **A download is genuine.** See `release/VERIFY.md`.
+5. **Your encrypted file has no back door.** `core/store.js` shows the format: a random data key encrypts the file (AES-256-GCM), and that key is stored locked under your passphrase and, if you made one, under your recovery key (scrypt). Nothing is sent to the server, so nobody but you can unlock it.
+6. **The free trial asks for little.** The only extra request is `/v1/trial` (an email address and a random installation ID), listed in `network/NETWORK.md`.
 
 ## What is not here
 

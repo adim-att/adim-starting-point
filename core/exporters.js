@@ -9,14 +9,14 @@ export function toJSON(data) {
 }
 export function toCSV(def, v) {
   const name = Object.fromEntries(def.columns.map((c) => [c.id, c.name]));
-  const lines = [row(['Section', 'Pillar', 'Column', 'Text', 'Marker', 'State', 'Level', 'Unattainable', 'Status', 'Prospect', 'Effective status', 'Effective prospect', 'Notes'])];
+  const lines = [row(['Section', 'Pillar', 'Column', 'Text', 'Marker', 'State', 'Level', 'Unattainable', 'Status', 'Prospect', 'Effective status', 'Effective prospect', 'Notes', 'Date'])];
   for (const c of def.columns) {
     const r = v.data.ratings[c.id], e = v.computed.effective[c.id];
-    lines.push(row(['Rating', 'abilities', c.name, '', '', '', '', '', r.status, r.prospect, e.status.toFixed(1), e.prospect.toFixed(1), '']));
+    lines.push(row(['Rating', 'abilities', c.name, '', '', '', '', '', r.status, r.prospect, e.status.toFixed(1), e.prospect.toFixed(1), '', '']));
   }
-  for (const t of v.todos) lines.push(row(['To-do', t.pillar, name[t.column] ?? '', t.text, t.marker ?? '', t.state, t.depth ?? 0, t.unattainable ? 'yes' : '', '', '', '', '', t.notes]));
-  for (const p of v.data.principles) lines.push(row(['Principle', 'principles', '', p.text, '', '', '', '', '', '', '', '', '']));
-  for (const n of v.data.notes) lines.push(row(['Note', '', name[n.columnId] ?? '', n.title, '', '', '', '', '', '', '', '', n.text]));
+  for (const t of v.todos) lines.push(row(['To-do', t.pillar, name[t.column] ?? '', t.text, t.marker ?? '', t.state, t.depth ?? 0, t.unattainable ? 'yes' : '', '', '', '', '', t.notes, t.due ? `${t.due.kind} ${t.due.date}` : '']));
+  for (const p of v.data.principles) lines.push(row(['Principle', 'principles', '', p.text, '', '', '', '', '', '', '', '', '', '']));
+  for (const n of v.data.notes) lines.push(row(['Note', '', name[n.columnId] ?? '', n.title, '', '', '', '', '', '', '', '', n.text, '']));
   return { filename: `adim-starting-point-${new Date().toISOString().slice(0, 10)}.csv`, mime: 'text/csv', content: '﻿' + lines.join('\r\n') + '\r\n' };
 }
 /** Validates an exported or backup file and returns the data inside. Throws Error('bad_file') on anything odd. */

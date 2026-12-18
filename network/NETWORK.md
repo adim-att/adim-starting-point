@@ -5,6 +5,7 @@ The program has no telemetry, analytics, crash reporting, advertising or third-p
 | When | To | Method | Sent |
 |---|---|---|---|
 | Activate, release or move a license; check about every 6 hours while open | `https://license.adim.cc/v1/...` | POST, JSON | License key or signed token, random installation ID, the fixed label `Linux computer`, app version. Never lists, names or the computer's real name. |
+| Ask for a free 30-day trial (Account screen, only when there is no license) | `https://license.adim.cc/v1/trial` | POST, JSON | The email address typed by the user, the random installation ID, the confirmation that the user lives in an EU country, the fixed label `Linux computer`. The key is emailed, never returned to the program. |
 | Withdraw from the app | `https://license.adim.cc/v1/withdraw` | POST, JSON | The email address, the license key and the statement. The server accepts a withdrawal only when the email and the key belong together |
 | Check for updates (once a day at start, can be switched off) | `https://asp.adim.cc/updates/latest.json` and `latest.json.sig` | GET | Nothing |
 

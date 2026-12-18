@@ -4,10 +4,43 @@ import { compute } from './formula.js';
 export const MARKERS = ['veryHigh', 'high', 'ongoing', 'today'];
 export const STATES = ['open', 'partly', 'done'];
 export const DATA_VERSION = 1;
+export const DUE_KINDS = ['before', 'by', 'on'];
+export const MAX_TEXT = 8000, MAX_NOTES = 20000; // long enough to paste a script or a list of commands
 const uid = () => Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
 const clamp = (n, lo = 0, hi = 100) => Math.min(hi, Math.max(lo, Number.isFinite(+n) ? +n : lo));
 const str = (s, max = 500) => String(s ?? '').slice(0, max);
 const isoDay = (t) => new Date(t).toISOString().slice(0, 10);
+
+/** A date for a to-do: 'YYYY', 'YYYY-MM' or 'YYYY-MM-DD' (year, month, day: you choose how exact). Returns the clean value or null. */
+export function cleanDate(d) {
+  const m = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$/.exec(String(d ?? '').trim());
+  if (!m) return null;
+  const y = +m[1], mo = m[2] ? +m[2] : null, da = m[3] ? +m[3] : null;
+  if (y < 1900 || y > 2200 || (mo !== null && (mo < 1 || mo > 12))) return null;
+  if (da !== null && (da < 1 || da > new Date(Date.UTC(y, mo, 0)).getUTCDate())) return null;
+  return m[1] + (mo ? '-' + m[2] : '') + (da ? '-' + m[3] : '');
+}
+/** {kind:'before'|'by'|'on', date} or null. Throws Error('bad_date') when something is given but wrong. */
+export function cleanDue(d) {
+  if (d == null || d === '' || d.date === '' || d.date == null) return null;
+  const date = cleanDate(d.date);
+  if (!date || !DUE_KINDS.includes(d.kind)) throw new Error('bad_date');
+  return { kind: d.kind, date };
+}
+const localDay = (t) => { const x = new Date(t); return Date.UTC(x.getFullYear(), x.getMonth(), x.getDate()); };
+const DAYMS = 86400000;
+/** How far away a date is, counted in whole days from today (your local calendar day). */
+export function dueInfo(due, now = Date.now()) {
+  if (!due) return null;
+  const [y, mo, da] = due.date.split('-').map(Number);
+  const start = Date.UTC(y, (mo ?? 1) - 1, da ?? 1), end = da ? start : mo ? Date.UTC(y, mo, 0) : Date.UTC(y, 11, 31);
+  const today = localDay(now);
+  const target = due.kind === 'on' ? start : end;      // "before" and "by": the last day counts; "on": the first day counts
+  let days = Math.round((target - today) / DAYMS);
+  if (due.kind === 'on' && today >= start && today <= end) days = 0; // "on September 2027" is due all through September
+  const status = days < 0 ? 'overdue' : days === 0 ? 'today' : days <= 14 ? 'soon' : 'later';
+  return { kind: due.kind, date: due.date, days, status };
+}
 
 export function newData(def, now = Date.now()) {
   const ratings = {};
@@ -34,6 +67,15 @@ export function defaultCareerShare(def, now) {
   return dow === 0 || dow === 6 ? 0 : def.time.workingCareerShare;
 }
 
+/** The Abilities columns in the order the user arranged them. Default: Myself first, then the order of the definition. */
+export function columnOrder(def, data) {
+  const saved = Array.isArray(data.settings.columnOrder) ? data.settings.columnOrder : null;
+  const base = [...def.columns].sort((a, b) => (b.primary ? 1 : 0) - (a.primary ? 1 : 0)).map((c) => c.id);
+  if (!saved) return base;
+  const ids = new Set(base), out = saved.filter((id, i) => ids.has(id) && saved.indexOf(id) === i);
+  return [...out, ...base.filter((id) => !out.includes(id))];
+}
+
 /** Everything the screens need, computed fresh from the data. */
 export function view(def, data, now = Date.now()) {
   const d = effectiveDef(def, data);
@@ -49,10 +91,10 @@ export function view(def, data, now = Date.now()) {
     const linkedNotes = ['veryHigh', 'high', 'today'].includes(marker)
       ? data.notes.filter((n) => (n.todoId && n.todoId === t.id) || (n.columnId && n.columnId === t.column)) : [];
     const kids = data.todos.filter((x) => x.parent === t.id);
-    return { ...t, marker, manualMarker: t.marker ?? null, suggested, blocked, pinned, conflicts, linkedNotes,
+    return { ...t, due: t.due ?? null, dueInfo: t.state === 'done' ? null : dueInfo(t.due, now), marker, manualMarker: t.marker ?? null, suggested, blocked, pinned, conflicts, linkedNotes,
       depth: depthOf(data.todos, t), childCount: kids.length, childrenDone: kids.filter((k) => k.state === 'done').length };
   });
-  return { def: d, data, computed: r, careerShare: share, todos, day: data.settings.day, now };
+  return { def: d, data, computed: r, careerShare: share, todos, day: data.settings.day, now, columnOrder: columnOrder(d, data) };
 }
 
 const find = (arr, id) => arr.find((x) => x.id === id);
@@ -83,10 +125,11 @@ export function apply(def, data0, action, now = Date.now()) {
       const pillar = parent ? parent.pillar : a.pillar, column = parent ? parent.column : a.column;
       if (!pillars.has(pillar)) throw new Error('bad_pillar');
       if (column && !colIds.has(column)) throw new Error('bad_column');
-      const text = str(a.text, 2000).trim(); if (!text) throw new Error('empty');
+      const text = str(a.text, MAX_TEXT).trim(); if (!text) throw new Error('empty');
       if (a.marker && !MARKERS.includes(a.marker)) throw new Error('bad_marker');
+      const due = cleanDue(a.due);
       data.todos.push({ id: uid(), parent: parent?.id ?? null, pillar, column: pillar === 'abilities' ? (column ?? null) : null, text, marker: a.marker ?? null,
-        state: 'open', notes: str(a.notes, 4000), fit: {}, impact: null, blockedBy: null, unattainable: false, created: now, done: null });
+        state: 'open', notes: str(a.notes, MAX_NOTES), fit: {}, impact: null, blockedBy: null, unattainable: false, due, created: now, done: null });
       return data;
     }
     case 'indentTodo': {
@@ -118,8 +161,9 @@ export function apply(def, data0, action, now = Date.now()) {
     case 'updateTodo': {
       const t = find(data.todos, a.id); if (!t) throw new Error('not_found');
       const p = a.patch ?? {};
-      if ('text' in p) { t.text = str(p.text, 2000).trim() || t.text; }
-      if ('notes' in p) t.notes = str(p.notes, 4000);
+      if ('text' in p) { t.text = str(p.text, MAX_TEXT).trim() || t.text; }
+      if ('notes' in p) t.notes = str(p.notes, MAX_NOTES);
+      if ('due' in p) t.due = cleanDue(p.due);
       if ('unattainable' in p) t.unattainable = t.pillar === 'goals' && !!p.unattainable;
       if ('marker' in p) { if (p.marker && !MARKERS.includes(p.marker)) throw new Error('bad_marker'); t.marker = p.marker || null; }
       if ('column' in p || 'pillar' in p) {
@@ -182,18 +226,26 @@ export function apply(def, data0, action, now = Date.now()) {
       return data;
     case 'addNote': {
       const title = str(a.title, 120).trim(); if (!title) throw new Error('empty');
-      data.notes.push({ id: uid(), title, text: str(a.text, 4000), todoId: a.todoId && find(data.todos, a.todoId) ? a.todoId : null, columnId: a.columnId && colIds.has(a.columnId) ? a.columnId : null, created: now });
+      data.notes.push({ id: uid(), title, text: str(a.text, MAX_NOTES), todoId: a.todoId && find(data.todos, a.todoId) ? a.todoId : null, columnId: a.columnId && colIds.has(a.columnId) ? a.columnId : null, created: now });
       return data;
     }
     case 'updateNote': {
       const n = find(data.notes, a.id); if (!n) throw new Error('not_found'); const p = a.patch ?? {};
       if ('title' in p) n.title = str(p.title, 120).trim() || n.title;
-      if ('text' in p) n.text = str(p.text, 4000);
+      if ('text' in p) n.text = str(p.text, MAX_NOTES);
       if ('todoId' in p) n.todoId = p.todoId && find(data.todos, p.todoId) ? p.todoId : null;
       if ('columnId' in p) n.columnId = p.columnId && colIds.has(p.columnId) ? p.columnId : null;
       return data;
     }
     case 'deleteNote': data.notes = data.notes.filter((n) => n.id !== a.id); return data;
+    case 'setColumnOrder': {
+      // The order of the Abilities columns on the Board. null brings back the default order.
+      if (a.order == null) { delete data.settings.columnOrder; return data; }
+      if (!Array.isArray(a.order)) throw new Error('bad_order');
+      const seen = [], add = (id) => { if (colIds.has(id) && !seen.includes(id)) seen.push(id); };
+      a.order.forEach(add); def.columns.forEach((c) => add(c.id)); // columns you left out keep their place at the end
+      data.settings.columnOrder = seen; return data;
+    }
     case 'setCareerShare': data.settings.day = { ...data.settings.day, careerShare: a.value == null ? null : clamp(a.value) }; return data;
     case 'setOverrides': {
       const o = data.settings.overrides, p = a.patch ?? {};

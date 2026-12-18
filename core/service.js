@@ -75,7 +75,9 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     }
     data = d; if (changed) store.save(data);
   }
+  const needData = () => { if (!data) throw new Error('locked'); };
   const fullView = () => {
+    needData();
     const v = view(def, data, now());
     return { ...v, license: licState(), needsCarryOver: needsCarryOver(data, now()), carryItems: data.todos.filter((t) => t.marker === 'today' && t.state !== 'done').length, appVersion };
   };
@@ -98,10 +100,15 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
       if (store.exists() && store.needsPassphrase() && !data) return { locked: true, license: licState() };
       ensureData(); return { locked: false, view: fullView() };
     },
-    unlock({ passphrase }) { ensureData(passphrase); return { locked: false, view: fullView() }; },
+    unlock({ passphrase }) { ensureData(passphrase); return { locked: false, view: fullView(), viaRecovery: store.loadedVia() === 'recovery' }; },
+    /** Lock the app now: forget the data and the passphrase in memory. Only possible when a passphrase protects the data file. */
+    lock() {
+      if (!store.hasPassphrase()) throw new Error('no_passphrase');
+      data = null; store.lock(); return { locked: true };
+    },
     view: () => fullView(),
     dispatch({ action }) {
-      mustWrite();
+      needData(); mustWrite();
       persist(apply(def, data, action, now()));
       return fullView();
     },
@@ -110,6 +117,13 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
       const r = await call('/v1/activate', { key: String(key ?? '').trim(), deviceId: lic.deviceId, label: label || null });
       if (r.status === 200) { takeToken(r.body); lic.label = label || null; lic.key = fmtKey(key); saveLic(); return { ok: true, view: fullView() }; } // the key stays on this computer so you can look it up or use it to withdraw
       return { ok: false, error: r.body.error ?? 'failed' };
+    },
+    /** Free trial: asks the server to email a trial key. The key is typed in below, like a purchased one. */
+    async 'license.trial'({ email, eu }) {
+      const r = await call('/v1/trial', { email: String(email ?? '').trim(), deviceId: lic.deviceId, eu: eu === true });
+      if (r.status === 200) return { ok: true };
+      const e = r.body.error;
+      return { ok: false, error: e === 'bad_request' ? 'bad_email' : e === 'confirm_required' ? 'trial_confirm' : e ?? 'failed' };
     },
     async 'license.refresh'() {
       if (!lic.token) return { ok: false, error: 'no_license' };
@@ -145,14 +159,15 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     },
     'license.info': () => ({ ...licState(), deviceId: lic.deviceId.slice(0, 8), licenseUrl, hasKey: !!(lic.token && lic.key), seller: lic.token && lic.seller ? lic.seller : null, networkLog: readJson(logFile, []) }),
     // ----- files (allowed even when the license has lapsed: your data is always yours)
-    'export.json': () => toJSON(data),
-    'export.csv': () => toCSV(effectiveDef(def, data), fullView()),
+    'export.json': () => { needData(); return toJSON(data); },
+    'export.csv': () => { needData(); return toCSV(effectiveDef(def, data), fullView()); },
     'backup.create'() {
+      needData();
       const day = new Date(now()).toISOString().slice(0, 10);
       return { filename: `adim-starting-point-backup-${day}.json`, mime: 'application/json', content: store.rawText() };
     },
     'backup.restore'({ text, passphrase }) {
-      mustWrite();
+      needData(); mustWrite();
       let obj;
       try { obj = store.decode(text, passphrase); } catch (e) { if (e.message === 'passphrase_required' || e.message === 'wrong_passphrase') throw e; throw new Error('bad_file'); }
       const next = parseImport(obj, def);
@@ -160,17 +175,22 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     },
     'snapshots.list': () => store.listSnapshots(),
     'snapshots.restore'({ name }) {
-      mustWrite();
+      needData(); mustWrite();
       const next = parseImport(store.decode(store.readSnapshot(name)), def); // snapshots of an encrypted file need the passphrase; see note in README
       store.snapshot('before-restore'); data = next; store.save(data); return fullView();
     },
-    'passphrase.set'({ passphrase }) {
-      mustWrite();
+    // Protecting or unprotecting your own data file is always allowed, even when the subscription has lapsed.
+    'passphrase.set'({ passphrase, confirm }) {
+      needData();
       if (!passphrase || String(passphrase).length < 8) throw new Error('passphrase_short');
-      store.setPassphrase(String(passphrase), data); return { ok: true };
+      if (confirm !== undefined && String(confirm) !== String(passphrase)) throw new Error('passphrase_mismatch');
+      store.setPassphrase(String(passphrase), data); return { ok: true, hasRecovery: store.hasRecovery() };
     },
-    'passphrase.remove'() { mustWrite(); store.setPassphrase(null, data); return { ok: true }; },
-    'passphrase.state': () => ({ enabled: store.hasPassphrase() }),
+    'passphrase.remove'() { needData(); store.setPassphrase(null, data); return { ok: true }; },
+    'passphrase.state': () => ({ enabled: store.hasPassphrase(), hasRecovery: store.hasRecovery() }),
+    /** Make a new recovery key. It is returned once and never stored in readable form. */
+    'recovery.create'() { needData(); if (!store.hasPassphrase()) throw new Error('no_passphrase'); return { key: store.createRecovery(data) }; },
+    'recovery.remove'() { needData(); store.removeRecovery(data); return { ok: true }; },
   };
 
   return {
