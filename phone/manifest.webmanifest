@@ -1,0 +1,23 @@
+{
+  "name": "Adim Starting Point (phone)",
+  "short_name": "ASP phone",
+  "description": "Your to-dos, notes and principles on your phone while you are out. Your data stays encrypted and in this page.",
+  "id": "/phone/",
+  "start_url": "/phone/",
+  "scope": "/phone/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#ebeae3",
+  "theme_color": "#1b6652",
+  "icons": [
+    { "src": "assets/icon-256.png", "sizes": "256x256", "type": "image/png", "purpose": "any" },
+    { "src": "assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "assets/logo.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "share_target": {
+    "action": "/phone/share-target",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": { "files": [ { "name": "file", "accept": ["application/json", ".json", "text/plain", "application/octet-stream"] } ] }
+  }
+}

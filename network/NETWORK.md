@@ -9,6 +9,15 @@ The program has no telemetry, analytics, crash reporting, advertising or third-p
 | Withdraw from the app | `https://license.adim.cc/v1/withdraw` | POST, JSON | The email address, the license key and the statement. The server accepts a withdrawal only when the email and the key belong together |
 | Check for updates (once a day at start, can be switched off) | `https://asp.adim.cc/updates/latest.json` and `latest.json.sig` | GET | Nothing |
 
-Phone and sync (errand mode) makes **no network request**. It reads and writes one encrypted file in a folder on the user's own computer (`core/syncfile.js`, described in `SYNC-FORMAT.md`). Any program that copies that folder (Dropbox, Nextcloud, Syncthing) is separate from this program. Desktop reminders use the local desktop notification service and contain a fixed generic text.
+Phone and sync (errand mode) makes **no network request from the desktop app**. It reads and writes encrypted files in a folder on the user's own computer (`core/syncfile.js`, described in `SYNC-FORMAT.md`). Any program that copies that folder (Nextcloud, Dropbox, Syncthing) is separate from this program.
+
+**The phone page** (`https://asp.adim.cc/phone/`, code in `phone/`) is a web page, not the desktop app. It holds the user's data and sync passphrase in the browser's memory only, and sends nothing to asp.adim.cc except the ordinary requests for its own files. If the user presses Connect:
+
+| To | Method | Sent |
+|---|---|---|
+| The Nextcloud address the user typed, `.../remote.php/dav/files/<user>/<folder>/` | PROPFIND, GET, PUT (WebDAV), Basic authentication | The user name and an app password (held in memory only), and the encrypted sync file. |
+| Dropbox (`api.dropboxapi.com`, `content.dropboxapi.com`), only if a Dropbox app key is configured in `phone/config.json` | POST (OAuth 2 with PKCE, then file list, download, upload) | A short-lived access token and the encrypted sync file, limited to the app's own folder. |
+
+The `phone/.htaccess` widens the page's Content-Security-Policy to `connect-src 'self' https:` for that folder only, because the cloud address is the user's choice; scripts are still limited to `script-src 'self'`. `phone/sw.js` is a service worker whose only job is to receive a file shared to the page and hand it over once; it does not cache the site or run in the background. Desktop reminders use the local desktop notification service and contain a fixed generic text.
 
 The program keeps a list of its last 60 requests (`network-log.json`) and shows it to the user on the Account screen.

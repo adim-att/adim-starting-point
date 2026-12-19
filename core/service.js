@@ -8,7 +8,7 @@ import { newData, apply, view, needsCarryOver, effectiveDef, DATA_VERSION } from
 import { migrate, MIGRATIONS } from './migrate.js';
 import { checkForUpdate } from './update-check.js';
 import { toCSV, toJSON, parseImport } from './exporters.js';
-import { sealSync, openSync, readSyncState, SYNC_FILE, MAX_BYTES } from './syncfile.js';
+import { sealSync, openSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES } from './syncfile.js';
 
 export const LICENSE_PUBLIC_KEYS = ['MCowBQYDK2VwAyEAo9gASMc+ZlcWl74CdaFMdl45XPr0FPRdmzdDN8pKjFI='];
 export const LICENSE_URL = 'https://license.adim.cc';
@@ -96,16 +96,17 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
   /** The newest sync file in the folder (judged by the plain state in it), or {none:true}, or {error}. */
   function scanFolder() {
     let names; try { names = readdirSync(sy.folder); } catch { return { error: 'folder_missing' }; }
-    let best = null;
+    let best = null; const all = [];
     for (const n of names) {
-      if (!/^adim-starting-point.*\.json$/i.test(n)) continue;
+      if (!SYNC_NAME_RE.test(n)) continue;
       try {
         const f = join(sy.folder, n), st = statSync(f); if (!st.isFile() || st.size > MAX_BYTES) continue;
         const file = JSON.parse(readFileSync(f, 'utf8')), state = readSyncState(file);
+        all.push(n);
         if (!best || state.rev > best.state.rev || (state.rev === best.state.rev && st.mtimeMs > best.mtime)) best = { name: n, file, state, mtime: st.mtimeMs };
       } catch { /* not a sync file: ignore */ }
     }
-    return best ?? { none: true };
+    return best ? { ...best, all } : { none: true, all };
   }
   function syncStatus() {
     if (!sy.folder) return { status: 'off', errand: false, lastRev: sy.lastRev };
@@ -115,9 +116,17 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     const remote = st && { mode: st.mode, rev: st.rev, writer: st.writer, updated: st.updated, holder: st.holder };
     const phoneBack = !!st && st.mode === 'home' && st.writer === 'phone' && st.rev > sy.lastRev;
     const status = phoneBack ? 'apply' : sy.errand || (st && st.mode === 'errand' && st.rev > sy.lastRev) ? 'errand' : 'home';
-    return { ...base, status, remote, file: r.name ?? null };
+    return { ...base, status, remote, file: r.name ?? null, copies: r.all?.length ?? 0 };
   }
-  const writeSync = (obj) => { const f = join(sy.folder, SYNC_FILE); writeFileSync(f + '.tmp', JSON.stringify(obj), { mode: 0o600 }); renameSync(f + '.tmp', f); };
+  const writeSync = (obj) => { const f = join(sy.folder, syncFileName(obj.state.rev)); writeFileSync(f + '.tmp', JSON.stringify(obj), { mode: 0o600 }); renameSync(f + '.tmp', f); };
+  /** Deletes older sync files in the folder. Only files whose name matches and that really are sync files; the newest one always stays. Returns how many were removed. */
+  function tidy() {
+    if (!sy.folder) return 0;
+    const r = scanFolder(); if (r.error || !r.name) return 0;
+    let n = 0;
+    for (const name of r.all) if (name !== r.name) { try { unlinkSync(join(sy.folder, name)); n++; } catch { /* ignore */ } }
+    return n;
+  }
   const syncPass = (p) => { const x = String(p ?? ''); if (x.length < 8) throw new Error('passphrase_short'); return x; };
 
   const methods = {
@@ -230,7 +239,7 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
       const rev = Math.max(sy.lastRev, r.state?.rev ?? 0) + 1;
       store.snapshot('before-errand');
       writeSync(await sealSync(data, pass, { mode: 'errand', rev, writer: 'desktop', holder: String(holder || 'Phone').slice(0, 40) }, now()));
-      sy.errand = true; sy.lastRev = rev; saveSy();
+      sy.errand = true; sy.lastRev = rev; saveSy(); tidy();
       return { ...syncStatus(), view: fullView() };
     },
     /** Bring the data back. If the phone checked in, its changes replace the data here (after a snapshot). If not, nothing happens unless force:true, which keeps this computer's data and drops the phone's edits. */
@@ -243,19 +252,21 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
         const next = parseImport(remote, def);
         if (next.dataVersion > dataVersion) throw new Error('data_newer_than_app');
         store.snapshot('before-sync-apply'); next.appVersion = appVersion; data = next; store.save(data);
-        sy.lastRev = st.rev; sy.errand = false; saveSy();
+        sy.lastRev = st.rev; sy.errand = false; saveSy(); tidy();
         return { applied: true, ...syncStatus(), view: fullView() };
       }
       if (!force) return { applied: false, waiting: true, ...syncStatus() };
       if (r.file) await openSync(r.file, pass);
       const rev = Math.max(sy.lastRev, st?.rev ?? 0) + 1;
       writeSync(await sealSync(data, pass, { mode: 'home', rev, writer: 'desktop' }, now()));
-      sy.errand = false; sy.lastRev = rev; saveSy();
+      sy.errand = false; sy.lastRev = rev; saveSy(); tidy();
       return { applied: false, forced: true, ...syncStatus(), view: fullView() };
     },
+    /** Removes older copies of the sync file (also the "(1)" ones sync tools make). The newest always stays. */
+    'sync.tidy'() { needData(); if (!sy.folder) throw new Error('sync_no_folder'); const removed = tidy(); return { removed, ...syncStatus() }; },
     'sync.disconnect'({ deleteFile }) {
       if (sy.errand) throw new Error('errand_on');
-      if (deleteFile && sy.folder) { try { for (const n of readdirSync(sy.folder)) if (/^adim-starting-point.*\.sync.*\.json$/i.test(n)) unlinkSync(join(sy.folder, n)); } catch { /* ignore */ } }
+      if (deleteFile && sy.folder) { try { for (const n of readdirSync(sy.folder)) if (SYNC_NAME_RE.test(n)) unlinkSync(join(sy.folder, n)); } catch { /* ignore */ } }
       sy = { folder: null, lastRev: 0, errand: false }; saveSy(); return syncStatus();
     },
     // Protecting or unprotecting your own data file is always allowed, even when the subscription has lapsed.

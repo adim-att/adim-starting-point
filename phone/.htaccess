@@ -1,0 +1,8 @@
+# The phone page may talk to a cloud that YOU choose (Nextcloud, Dropbox). This replaces the site-wide rule for this folder only.
+<IfModule mod_headers.c>
+Header always set Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https:; manifest-src 'self'; worker-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+Header set Service-Worker-Allowed "/phone/"
+</IfModule>
+<IfModule mod_mime.c>
+AddType application/manifest+json .webmanifest
+</IfModule>

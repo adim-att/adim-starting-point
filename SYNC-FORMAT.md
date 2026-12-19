@@ -10,7 +10,7 @@ One place holds your data at a time. On the computer you press "Take my data out
 
 ## File name
 
-`adim-starting-point.sync.json`. The computer looks at every file in the folder whose name starts with `adim-starting-point` and ends with `.json`, ignores anything that is not a valid sync file, and uses the one with the highest `state.rev`. Copies that sync tools make ("... (1)", "conflicted copy") are therefore harmless.
+`adim-starting-point.sync.r<rev>.json`, where `<rev>` is the version number (older versions of the app wrote `adim-starting-point.sync.json`; both are read). Because every write has its own name, a sync tool never has to replace or rename a file. The computer looks at every file in the folder whose name starts with `adim-starting-point`, contains `sync` and ends with `.json`, ignores anything that is not a valid sync file, and uses the one with the highest `state.rev`. Copies that sync tools make ("... (1)", "conflicted copy") are therefore harmless.
 
 ## Layout
 

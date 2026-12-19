@@ -3,6 +3,9 @@
 // The format is written down in SYNC-FORMAT.md (Creative Commons BY-NC-SA 4.0).
 export const SYNC_FORMAT = 1;
 export const SYNC_FILE = 'adim-starting-point.sync.json';
+/** Every write gets its own file name, so a sync tool never has two files with the same name to "replace" or rename. Readers use the highest `rev`, not the name. */
+export const syncFileName = (rev) => `adim-starting-point.sync.r${rev}.json`;
+export const SYNC_NAME_RE = /^adim-starting-point.*sync.*\.json$/i;
 export const KDF_ITER = 600000;                 // PBKDF2-HMAC-SHA256 rounds
 const MIN_ITER = 200000, MAX_ITER = 5000000;    // what an opened file may ask for
 export const MAX_BYTES = 60 * 1024 * 1024;

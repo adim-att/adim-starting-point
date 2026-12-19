@@ -1,0 +1,30 @@
+/* Only what the phone page adds to the app's own style.css: the opening screens, and a menu that opens from a burger button on narrow or low (landscape) screens. */
+.openpage{max-width:640px;margin:0 auto;padding:14px 14px 60px}
+.openhead{display:flex;gap:10px;align-items:center;margin-bottom:6px}
+.openhead small{display:block;color:var(--mute);font-size:12px;line-height:1.1}
+.openpage .card{margin:12px 0}
+.openpage input[type=text],.openpage input[type=password],.openpage input[type=file]{display:block;width:100%;max-width:none;margin:6px 0;min-height:44px}
+.openpage button.b{min-height:44px;padding:8px 16px}
+.openpage .err{color:var(--vh);font-weight:600}.openpage .ok{color:var(--ok);font-weight:600}
+dialog{max-width:min(94vw,520px)}
+dialog .row .b{min-height:44px}
+.burger{display:none}
+html.phone nav button.checkin{font-weight:600}
+@media (max-width:900px),(max-height:520px){
+  html.phone .shell{display:block;padding-left:0}
+  html.phone nav{background:var(--panel);position:sticky;top:0;z-index:30;height:auto;width:auto;flex-direction:column;flex-wrap:nowrap;gap:0;padding:4px 10px;border-right:0;border-bottom:1px solid var(--line);overflow:visible}
+  html.phone nav h1{margin:0;padding-right:56px;display:flex;gap:8px;align-items:center;min-height:48px;width:auto}
+  html.phone nav h1 img{width:30px;height:30px}
+  html.phone nav .burger{display:block;position:absolute;right:6px;top:2px;width:48px;height:48px;text-align:center;line-height:48px;font-size:24px;border-radius:10px;cursor:pointer}
+  html.phone nav .navlink,html.phone nav .lic,html.phone nav .spacer{display:none}
+  html.phone nav.open{max-height:100vh;overflow:auto}
+  html.phone nav.open .navlink,html.phone nav.open .lic{display:block;padding:10px 12px;min-height:44px;line-height:24px}
+  html.phone main{padding:12px 12px 70px}
+  html.phone .topbar{position:static;margin:0 0 8px;background:none;padding:0}
+}
+@media (max-height:520px) and (min-width:560px){
+  html.phone main{padding:8px 16px 40px}
+  html.phone nav h1{min-height:40px}
+  html.phone nav .burger{top:0;height:40px;line-height:40px}
+}
+@media (display-mode:standalone){html.phone body{overscroll-behavior-y:contain}}
