@@ -8,7 +8,7 @@ import { newData, apply, view, needsCarryOver, effectiveDef, DATA_VERSION } from
 import { migrate, MIGRATIONS } from './migrate.js';
 import { checkForUpdate } from './update-check.js';
 import { toCSV, toJSON, parseImport } from './exporters.js';
-import { sealSync, openSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES } from './syncfile.js';
+import { sealSync, openSync, readSyncState, syncFileName, SYNC_NAME_RE, SYNC_MIN, MAX_BYTES } from './syncfile.js';
 
 export const LICENSE_PUBLIC_KEYS = ['MCowBQYDK2VwAyEAo9gASMc+ZlcWl74CdaFMdl45XPr0FPRdmzdDN8pKjFI='];
 export const LICENSE_URL = 'https://license.adim.cc';
@@ -54,6 +54,8 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
       return { status: 0, body: { error: 'offline' } };
     }
   }
+  /** What to give back when the server said no. A maintenance answer carries the server's own message and expected end time. */
+  const fail = (r) => ({ ok: false, error: r.body.error ?? 'failed', ...(r.body.error === 'maintenance' ? { message: String(r.body.message ?? '').slice(0, 300), until: Number(r.body.until) || null } : {}) });
   const takeToken = (j) => { lic.token = j.token; if (typeof j.seller === 'string' && j.seller.trim()) lic.seller = j.seller.trim().slice(0, 300); saveLic(); };
   /** The key as the customer got it (ASP-XXXXX-XXXXX-XXXXX-XXXXX), or null if it is not a key. */
   const fmtKey = (input) => {
@@ -127,7 +129,7 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     for (const name of r.all) if (name !== r.name) { try { unlinkSync(join(sy.folder, name)); n++; } catch { /* ignore */ } }
     return n;
   }
-  const syncPass = (p) => { const x = String(p ?? ''); if (x.length < 8) throw new Error('passphrase_short'); return x; };
+  const syncPass = (p, strict = false) => { const x = String(p ?? ''); if (x.length < (strict ? SYNC_MIN : 8)) throw new Error(strict ? 'sync_passphrase_short' : 'passphrase_short'); return x; };   // new sync files need 12+; older 8-character files can still be opened
 
   const methods = {
     'app.config': () => cfg,
@@ -158,21 +160,21 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     async 'license.activate'({ key, label }) {
       const r = await call('/v1/activate', { key: String(key ?? '').trim(), deviceId: lic.deviceId, label: label || null });
       if (r.status === 200) { takeToken(r.body); lic.label = label || null; lic.key = fmtKey(key); saveLic(); return { ok: true, view: fullView() }; } // the key stays on this computer so you can look it up or use it to withdraw
-      return { ok: false, error: r.body.error ?? 'failed' };
+      return fail(r);
     },
     /** Free trial: asks the server to email a trial key. The key is typed in below, like a purchased one. */
     async 'license.trial'({ email, eu }) {
       const r = await call('/v1/trial', { email: String(email ?? '').trim(), deviceId: lic.deviceId, eu: eu === true });
       if (r.status === 200) return { ok: true };
       const e = r.body.error;
-      return { ok: false, error: e === 'bad_request' ? 'bad_email' : e === 'confirm_required' ? 'trial_confirm' : e ?? 'failed' };
+      return { ...fail(r), error: e === 'bad_request' ? 'bad_email' : e === 'confirm_required' ? 'trial_confirm' : e ?? 'failed' };
     },
     async 'license.refresh'() {
       if (!lic.token) return { ok: false, error: 'no_license' };
       const r = await call('/v1/refresh', { token: lic.token });
       if (r.status === 200) { takeToken(r.body); return { ok: true, view: fullView() }; }
       if (r.status === 403) { lic.token = null; lic.key = null; saveLic(); } // this computer was moved to another one
-      return { ok: false, error: r.body.error ?? 'failed' };
+      return fail(r);
     },
     /** Called on start and every few hours: only talks to the server when the token is getting old. */
     async 'license.check'() {
@@ -184,22 +186,33 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
       if (!lic.token) return { ok: false, error: 'no_license' };
       const r = await call('/v1/deactivate', { token: lic.token });
       if (r.status === 200 || r.status === 401 || r.status === 403) { lic.token = null; lic.key = null; saveLic(); return { ok: true, view: fullView() }; }
-      return { ok: false, error: r.body.error ?? 'failed' };
+      return fail(r);
     },
     'license.move.request': async ({ email }) => ({ ok: (await call('/v1/move/request', { email })).status === 200 }),
     async 'license.move.confirm'({ email, code, label }) {
       const r = await call('/v1/move/confirm', { email, code, deviceId: lic.deviceId, label: label || null });
       if (r.status === 200) { takeToken(r.body); return { ok: true, view: fullView() }; }
-      return { ok: false, error: r.body.error ?? 'failed' };
+      return fail(r);
     },
     /** The stored license key, only if this computer is activated. It never goes into backups or exports. */
     'license.key': () => (lic.token && lic.key ? { ok: true, key: lic.key } : { ok: false }),
     async 'license.withdraw'({ name, email, key, statement }) {
       const r = await call('/v1/withdraw', { name: String(name ?? '').slice(0, 120), email, key: key || lic.key || '', statement: statement || 'I withdraw from the contract.', confirm: true });
       if (r.status === 200) { const rf = await methods['license.refresh'](); return { ok: true, receivedAt: r.body.receivedAt, withinPeriod: r.body.withinPeriod, view: rf.view }; }
-      return { ok: false, error: r.body.error ?? 'failed' };
+      return fail(r);
     },
     'license.info': () => ({ ...licState(), deviceId: lic.deviceId.slice(0, 8), licenseUrl, hasKey: !!(lic.token && lic.key), seller: lic.token && lic.seller ? lic.seller : null, networkLog: readJson(logFile, []) }),
+    // ----- cloud.adim.cc account for paying subscribers (the server makes it; Nextcloud emails the link to choose a password)
+    async 'cloud.status'() {
+      if (!lic.token) return { ok: false, error: 'no_license' };
+      const r = await call('/v1/cloud/status', { token: lic.token });
+      return r.status === 200 ? { ok: true, ...r.body } : fail(r);
+    },
+    async 'cloud.create'({ name }) {
+      if (!lic.token) return { ok: false, error: 'no_license' };
+      const r = await call('/v1/cloud/create', { token: lic.token, name: String(name ?? '').trim().toLowerCase().slice(0, 40) });
+      return r.status === 200 ? { ok: true, user: r.body.user, already: !!r.body.already } : fail(r);
+    },
     // ----- files (allowed even when the license has lapsed: your data is always yours)
     'export.json': () => { needData(); return toJSON(data); },
     'export.csv': () => { needData(); return toCSV(effectiveDef(def, data), fullView()); },
@@ -231,7 +244,7 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     },
     async 'sync.startErrand'({ passphrase, confirm, holder }) {
       needData(); mustWrite(); if (!sy.folder) throw new Error('sync_no_folder');
-      const pass = syncPass(passphrase), r = scanFolder(); if (r.error) throw new Error('folder_missing');
+      const r = scanFolder(), pass = syncPass(passphrase, !r.file); if (r.error) throw new Error('folder_missing');
       if (r.state?.mode === 'home' && r.state.writer === 'phone' && r.state.rev > sy.lastRev) throw new Error('sync_apply_first'); // the phone left changes that are not here yet
       if (r.state?.mode === 'errand' && r.state.rev > sy.lastRev) throw new Error('errand_elsewhere');
       if (r.file) await openSync(r.file, pass);                                                 // a typo must not lock you out of the file you already have: it has to match the passphrase of the file in the folder

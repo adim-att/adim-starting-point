@@ -6,10 +6,14 @@ The program has no telemetry, analytics, crash reporting, advertising or third-p
 |---|---|---|---|
 | Activate, release or move a license; check about every 6 hours while open | `https://license.adim.cc/v1/...` | POST, JSON | License key or signed token, random installation ID, the fixed label `Linux computer`, app version. Never lists, names or the computer's real name. |
 | Ask for a free 30-day trial (Account screen, only when there is no license) | `https://license.adim.cc/v1/trial` | POST, JSON | The email address typed by the user, the random installation ID, the confirmation that the user lives in an EU country, the fixed label `Linux computer`. The key is emailed, never returned to the program. |
+| Open the Account screen with a paid license (at most once a minute, to see whether a cloud account is available) | `https://license.adim.cc/v1/cloud/status` | POST, JSON | The signed license token only. The answer says whether the cloud is available, whether the license is eligible, a masked form of the license email (`b*****@example.com`) and the user name if an account exists. |
+| Press **Create my cloud account** (paid license only) | `https://license.adim.cc/v1/cloud/create` | POST, JSON | The signed license token and the user name the user typed. The license server asks a Nextcloud for the account; the program never sends or receives a password (Nextcloud emails the user a link to choose it). |
 | Withdraw from the app | `https://license.adim.cc/v1/withdraw` | POST, JSON | The email address, the license key and the statement. The server accepts a withdrawal only when the email and the key belong together |
 | Check for updates (once a day at start, can be switched off) | `https://asp.adim.cc/updates/latest.json` and `latest.json.sig` | GET | Nothing |
 
-Phone and sync (errand mode) makes **no network request from the desktop app**. It reads and writes encrypted files in a folder on the user's own computer (`core/syncfile.js`, described in `SYNC-FORMAT.md`). Any program that copies that folder (Nextcloud, Dropbox, Syncthing) is separate from this program.
+When the license server is in maintenance mode it answers these requests with HTTP 503 and `{"error":"maintenance","message":...,"until":...}`, and the program shows the message. Apps that already have a license keep working (the token is valid for weeks).
+
+Phone and sync (errand mode) makes **no network request from the desktop app**, apart from the cloud-account calls above, which are only about the license. It reads and writes encrypted files in a folder on the user's own computer (`core/syncfile.js`, described in `SYNC-FORMAT.md`). Any program that copies that folder (Nextcloud, Dropbox, Syncthing) is separate from this program.
 
 **The phone page** (`https://asp.adim.cc/phone/`, code in `phone/`) is a web page, not the desktop app. It holds the user's data and sync passphrase in the browser's memory only, and sends nothing to asp.adim.cc except the ordinary requests for its own files. If the user presses Connect:
 

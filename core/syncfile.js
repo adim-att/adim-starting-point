@@ -30,6 +30,9 @@ async function deriveKey(passphrase, salt, iter) {
 }
 
 /** Encrypt `data` with the passphrase. `state` is {mode, rev, writer, holder?}. Returns the object to save as JSON. */
+/** A NEW sync passphrase must have at least this many characters (older files made with 8 can still be opened). */
+export const SYNC_MIN = 12;
+
 export async function sealSync(data, passphrase, state, now = Date.now()) {
   if (!passphrase || String(passphrase).length < 8) throw new Error('passphrase_short');
   const st = cleanState({ ...state, updated: new Date(now).toISOString() });
