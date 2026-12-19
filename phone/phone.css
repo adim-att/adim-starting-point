@@ -28,3 +28,38 @@ html.phone nav button.checkin{font-weight:600}
   html.phone nav .burger{top:0;height:40px;line-height:40px}
 }
 @media (display-mode:standalone){html.phone body{overscroll-behavior-y:contain}}
+
+/* ---- 0.5.1 phone fixes (phone page only; the desktop app and style.css are unchanged).
+   1. the Dashboard table fits a narrow screen, and the "primary / critical" pill no longer breaks in two
+   2. the Notes table becomes one card per note (the five narrow columns squeezed every word into pieces)
+   3. the formatting bar keeps its buttons together and puts the syntax hint on its own line below */
+@media (max-width:700px){
+  html.phone .tag{display:block;width:fit-content;white-space:nowrap;margin:3px 0 0}
+  html.phone table:has(td.n){font-size:13px}
+  html.phone table:has(td.n) th,html.phone table:has(td.n) td{padding:7px 3px}
+  html.phone table:has(td.n) th{font-size:9px;letter-spacing:0;line-height:1.25}
+  html.phone table:has(td.n) .chip{font-size:10px;padding:1px 6px;white-space:normal;text-align:center;line-height:1.25;display:inline-block}
+  html.phone table:has(td.n) th:first-child,html.phone table:has(td.n) td:first-child{padding-left:8px}
+  html.phone table:has(td.n) th:last-child,html.phone table:has(td.n) td:last-child{padding-right:8px}
+
+  html.phone table:has(td.ordcell){display:block;background:none;border:0;box-shadow:none;border-radius:0;overflow:visible}
+  html.phone table:has(td.ordcell) thead{display:none}
+  html.phone table:has(td.ordcell) tbody{display:block}
+  html.phone table:has(td.ordcell) tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:start;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:0 0 10px}
+  html.phone table:has(td.ordcell) tr.pinnednote{background:var(--soft)}
+  html.phone table:has(td.ordcell) td{display:block;min-width:0;border:0;padding:0;background:none;overflow-wrap:anywhere}
+  html.phone table:has(td.ordcell) td:empty{display:none}
+  html.phone table:has(td.ordcell) td:nth-child(1){grid-column:2;grid-row:1;width:auto}
+  html.phone table:has(td.ordcell) td:nth-child(2){grid-column:1;grid-row:1;font-weight:700;align-self:center}
+  html.phone table:has(td.ordcell) td:nth-child(3){grid-column:1 / -1;margin-top:2px}
+  html.phone table:has(td.ordcell) td:nth-child(4){grid-column:1 / -1;font-size:13px;color:var(--mute)}
+  html.phone table:has(td.ordcell) td:nth-child(5){grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:2px 18px;font-size:0;margin-top:4px;padding-top:6px;border-top:1px solid var(--line)}
+  html.phone table:has(td.ordcell) td:nth-child(5) button.link{font-size:15px;min-height:40px;padding:0 2px}
+  html.phone table:has(td.ordcell) .ordctl .tb{min-width:40px;height:40px}
+  html.phone .grip{display:none}
+  html.phone table:has(td.ordcell) .rich pre{max-width:100%;overflow-x:auto}
+
+  html.phone .fmtbar{flex-wrap:wrap;gap:6px;margin:6px 0}
+  html.phone .fmtbar .tb{min-width:40px;height:40px;font-size:16px}
+  html.phone .fmtbar .mini{flex:1 1 100%;margin:2px 0 0;line-height:1.5;overflow-wrap:anywhere}
+}
