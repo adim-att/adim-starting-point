@@ -2,9 +2,12 @@
 // It opens your encrypted sync file, then runs the same screens as the desktop app (ui/app.js and ui/style.css, copied here unchanged),
 // with a small service in this file in place of the desktop one. Your data and the sync passphrase stay in this page's memory:
 // nothing is stored in the browser except your look settings, and nothing is sent to me. If you connect a cloud, the encrypted file goes to that cloud and nowhere else.
-import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES } from './syncfile.js';
-import { view, apply, DATA_VERSION } from './model.js';
-import { nextcloud, dropboxStart, dropboxFinish } from './cloud.js';
+import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.6.1';
+import { view, apply, newData, DATA_VERSION } from './model.js?v=0.6.1';
+import { migrate } from './migrate.js?v=0.6.1';
+import { mergeCalendar } from './calendar.js?v=0.6.1';
+import { calendarRpc } from './calendar-rpc.js?v=0.6.1';
+import { nextcloud, dropboxStart, dropboxFinish } from './cloud.js?v=0.6.1';
 
 const h = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -24,12 +27,14 @@ const ERR = {
   cloud_folder: 'The cloud could not find that folder. Check the folder name, or leave it empty for the top folder.', cloud_empty: 'No sync file was found in that folder. On the computer, press “Take my data out” first, and wait for it to sync.',
   cloud_timeout: 'The cloud did not answer in time.', cloud_storage: 'Your browser does not allow this page to remember the sign-in step.',
   cloud_cors: 'Your browser was not allowed to talk to that cloud. Most often the cloud has to be told to accept requests from https://asp.adim.cc (this is called CORS). It is a one-time setting on the cloud; see the guide. You can use “Choose the file” meanwhile.',
+  cloud_email: 'That looks like an email. Use your cloud user name, as shown in the app.', cloud_nocal: 'No calendar file was found in that folder. On the computer, open Settings, then Calendar, and turn on “Calendar sync with your phone” first, then wait for your sync tool.',
   no_webcrypto: 'This browser cannot do the encryption this page needs. Use a current Chrome, Firefox or Safari.',
 };
 const say = (e) => ERR[e?.message] ?? (/^cloud_http_/.test(e?.message ?? '') ? `The cloud answered with an error (${e.message.slice(11)}).` : `Something went wrong (${e?.message ?? e}).`);
 
 let CFG = { version: '', dropboxAppKey: '' }, def = null;
-const S = { file: null, state: null, pass: '', data: null, dirty: false, src: null, conn: null, started: false };
+const S = { file: null, state: null, pass: '', data: null, dirty: false, src: null, conn: null, started: false, calOnly: false, rev: 0 };
+let allowAt = false, calTimer = null, calBusy = false;
 addEventListener('beforeunload', (e) => { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
 const toast = (m) => { const t = h('div', { class: 'toast', role: 'status' }, m); document.body.append(t); setTimeout(() => t.remove(), 6000); };
 
@@ -42,14 +47,16 @@ const methods = {
   'app.config': () => ({ manageUrl: '', pricingUrl: '', withdrawUrl: '', docsUrl: 'https://asp.adim.cc/docs', siteUrl: 'https://asp.adim.cc', supportEmail: '' }),
   boot: () => ({ locked: false, view: fullView() }),
   view: () => fullView(),
-  dispatch: ({ action }) => { S.data = apply(def, S.data, action); S.dirty = true; return fullView(); },
+  dispatch: ({ action }) => { S.data = apply(def, S.data, action); S.dirty = true; calAuto(); return fullView(); },
+  // the calendar: the same answers as on the computer (calendar-rpc.js). No reminders here: a web page cannot run in the background, and there is no server to push to it.
+  ...calendarRpc({ def, get: () => S.data, put: (n) => { S.data = n; S.dirty = true; calAuto(); }, canEdit: () => {}, canShare: () => {}, remind: () => false, view: () => fullView() }),
   'passphrase.state': () => ({ set: false, enabled: false }),
   'license.check': () => ({ status: 'ok' }),
   'update.check': () => ({ status: 'offline' }),
 };
 window.api = {
   async rpc(method, payload) { try { const f = methods[method]; if (!f) throw new Error('unknown_method'); return { ok: true, value: await f(payload ?? {}) }; } catch (e) { return { ok: false, error: e.message }; } },
-  async saveFile({ filename, mime, content }) { const a = h('a', { href: URL.createObjectURL(new Blob([content], { type: mime })), download: filename }); document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); return true; },
+  async saveFile({ filename, mime, content, base64 }) { const a = h('a', { href: URL.createObjectURL(new Blob([base64 ? Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)) : content], { type: mime })), download: filename }); document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); return true; },
   copyText: async (t) => { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } },
   printPdf: async () => window.print(), print: async () => window.print(),
   openExternal: async (u) => window.open(u, '_blank', 'noopener'), openLink: async (u) => window.open(u, '_blank', 'noopener'),
@@ -86,10 +93,10 @@ async function checkIn() {
   d.showModal();
 }
 window.ASP_PHONE = {
-  dirty: () => S.dirty, checkIn,
+  dirty: () => S.dirty, checkIn: () => (S.calOnly ? calSync(true) : checkIn()), calOnly: () => S.calOnly,
   settingsExtra: () => [h('h3', {}, 'This phone page'), h('div', { class: 'card' },
-    h('p', {}, `Version ${CFG.version || '?'}. Your data is held in this page only, and is gone when you close it. Your look settings stay on this phone.`),
-    h('div', { class: 'row' }, h('button', { class: 'b', onclick: checkIn }, S.dirty ? 'Check in (save my changes)' : 'Check in'), h('button', { class: 'b ghost', onclick: () => { if (!S.dirty || confirm('You have changes that are not checked in. Forget everything on this page anyway?')) lockAndForget(); } }, 'Lock and forget')),
+    h('p', {}, `Version ${CFG.version || '?'}. ${S.calOnly ? 'Only your calendar is open here: it is merged with the calendar on your computer, and the newest edit of each event wins. ' : ''}Your data is held in this page only, and is gone when you close it. Your look settings stay on this phone.`),
+    h('div', { class: 'row' }, h('button', { class: 'b', onclick: () => window.ASP_PHONE.checkIn() }, S.calOnly ? (S.dirty ? 'Sync the calendar (save my changes)' : 'Sync the calendar') : S.dirty ? 'Check in (save my changes)' : 'Check in'), h('button', { class: 'b ghost', onclick: () => { if (!S.dirty || confirm('You have changes that are not checked in. Forget everything on this page anyway?')) lockAndForget(); } }, 'Lock and forget')),
     h('p', { class: 'mini' }, S.conn ? `Connected to ${S.conn.name} (${S.conn.where}) until you close this page.` : 'Not connected to a cloud: you chose the file by hand.'))],
 };
 
@@ -102,36 +109,109 @@ function takeFile(text, src, conn) {
   let obj; try { obj = JSON.parse(text); } catch { throw new Error('bad_sync_file'); }
   S.state = readSyncState(obj); S.file = obj; S.src = src; S.conn = conn ?? null;
 }
-function pickScreen(m, err) {
+// ------------------------------------------------------------ the calendar on its own: merged with the computer's copy, so the computer stays editable
+const calSig = (c) => c.events.map((e) => e.id + ':' + e.updated).sort().join(',') + '|' + c.deleted.map((t) => t.id + ':' + t.ts).sort().join(',');
+async function calReadAll(conn) {
+  const out = [], list = (await conn.list()).filter((f) => isCalName(f.name) && f.size <= MAX_BYTES).sort((a, b) => b.mtime - a.mtime).slice(0, 8);
+  for (const f of list) {
+    try { const obj = JSON.parse(await conn.read(f.name)); out.push({ name: f.name, obj, st: readSyncState(obj, 'calendar') }); } catch (e) { if (/^cloud_(auth|cors|timeout)/.test(e?.message)) throw e; }
+  }
+  return out;
+}
+/** Opens every calendar file with the passphrase and merges them. A wrong passphrase throws before anything is changed. */
+async function calMerge(files, pass) {
+  let rem = { events: [], deleted: [] }, maxRev = 0;
+  for (const f of files) { const { data } = await openSync(f.obj, pass, 'calendar'); rem = mergeCalendar(rem, data.calendar ?? {}, Date.now()); maxRev = Math.max(maxRev, f.st.rev); }
+  return { rem, maxRev };
+}
+const calAuto = () => { if (!S.calOnly || !S.conn) return; clearTimeout(calTimer); calTimer = setTimeout(() => calSync(false), 2500); };
+/** Pulls the newest calendar from the cloud, merges it with the changes made here, and writes one new file. Files that were read and merged are removed afterwards (if the cloud allows it). */
+async function calSync(show) {
+  if (!S.calOnly || calBusy) return;
+  if (!S.conn) return calManual();
+  calBusy = true;
+  try {
+    const files = await calReadAll(S.conn), { rem, maxRev } = await calMerge(files, S.pass), mine = S.data.calendar;
+    const merged = mergeCalendar(mine, rem, Date.now()), push = files.length !== 1 || mergeCalendar(rem, mine, Date.now()).changed;
+    S.data = { ...S.data, calendar: { ...mine, events: merged.events, deleted: merged.deleted } };
+    if (push) {
+      const rev = Math.max(maxRev, S.rev) + 1, f = await sealSync({ calendar: { events: merged.events, deleted: merged.deleted } }, S.pass, { mode: 'home', rev, writer: 'phone' }, Date.now(), 'calendar');
+      await S.conn.write(calFileName(rev), JSON.stringify(f)); S.rev = rev;
+      for (const o of files) { try { await S.conn.remove(o.name); } catch { /* left in place: the computer merges it too and tidies it up */ } }
+    } else S.rev = Math.max(S.rev, maxRev);
+    S.dirty = false; if (show) toast(push ? 'Calendar synced.' : 'Calendar is up to date.');
+  } catch (e) { toast(say(e)); } finally { calBusy = false; window.__aspRender?.(); }
+}
+/** No cloud connection: the calendar goes out as a file that you move into the synced folder yourself. */
+async function calManual() {
+  let f; try { f = await sealSync({ calendar: { events: S.data.calendar.events, deleted: S.data.calendar.deleted } }, S.pass, { mode: 'home', rev: S.rev + 1, writer: 'phone' }, Date.now(), 'calendar'); } catch (e) { return toast(say(e)); }
+  const text = JSON.stringify(f), name = calFileName(f.state.rev), file = new File([text], name, { type: 'application/json' });
+  const d = h('dialog', {}); document.body.append(d); d.addEventListener('close', () => d.remove());
+  const done = () => { S.rev = f.state.rev; S.dirty = false; d.close(); window.__aspRender?.(); };
+  const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+  d.append(h('h3', { class: 'first' }, 'Save the calendar'), h('p', {}, 'Your calendar is in a new file. Put it into your synced folder (share it to your sync app, or download it and move it there). Your computer merges it the next time it syncs the calendar. Nothing is replaced: the newest edit of each event wins.'),
+    h('div', { class: 'row' }, canShare ? h('button', { class: 'b', onclick: async () => { try { await navigator.share({ files: [file], title: 'Adim Starting Point calendar' }); done(); } catch (e) { if (e?.name !== 'AbortError') { window.api.saveFile({ filename: name, mime: 'application/json', content: text }); done(); } } } }, 'Share the file') : null,
+      h('button', { class: canShare ? 'b ghost' : 'b', onclick: () => { window.api.saveFile({ filename: name, mime: 'application/json', content: text }); done(); } }, 'Download the file'), h('button', { class: 'b ghost', onclick: () => d.close() }, 'Close')));
+  d.showModal();
+}
+function calUnlockScreen(files, src, conn, m, err) {
+  const pass = h('input', { type: 'password', 'aria-label': 'Sync passphrase', autocomplete: 'off', placeholder: 'Sync passphrase' });
+  const go = async () => {
+    try {
+      const { rem, maxRev } = await calMerge(files, pass.value);
+      S.data = { ...newData(def, Date.now()), calendar: { enabled: true, events: rem.events, deleted: rem.deleted } }; S.calOnly = true; S.rev = maxRev; S.pass = pass.value; S.conn = conn ?? null; S.dirty = false;
+      await startApp();
+    } catch (e) { calUnlockScreen(files, src, conn, say(e), true); }
+  };
+  pass.addEventListener('keydown', (e) => e.key === 'Enter' && go());
+  page(h('h2', {}, 'Open the calendar'), h('p', { class: 'mini' }, `${src ? src + '. ' : ''}${files.length} calendar file${files.length === 1 ? '' : 's'}, newest version ${Math.max(...files.map((f) => f.st.rev))}.`), msg(m, err),
+    h('div', { class: 'card' }, pass, h('div', { class: 'row' }, h('button', { class: 'b', onclick: go }, 'Open the calendar'), h('button', { class: 'b ghost', onclick: () => pickScreen() }, 'Back')),
+      h('p', { class: 'mini' }, 'This is the same sync passphrase as for the rest of the app. It opens the file here in your browser; it is not sent anywhere. Only the calendar is opened: your to-dos and the rest stay where they are.')));
+  pass.focus();
+}
+
+function pickScreen(m, err, atWarn) {
+  const want = h('select', { 'aria-label': 'What to open' }, h('option', { value: 'all' }, 'My whole board (errand mode: the computer is read-only meanwhile)'), h('option', { value: 'cal', selected: sessionStorage.getItem('asp-phone-want') === 'cal' }, 'Only my calendar (the computer stays editable)'));
   const file = h('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'Choose the sync file' });
   file.addEventListener('change', async () => {
     const f = file.files[0]; if (!f) return;
-    try { if (f.size > MAX_BYTES) throw new Error('too_big'); takeFile(await f.text(), f.name, null); unlockScreen(); }
-    catch (e) { pickScreen(say(e?.name === 'NotFoundError' || e?.name === 'NotReadableError' || e?.name === 'SecurityError' ? new Error('cant_read') : e), true); }
+    try {
+      if (f.size > MAX_BYTES) throw new Error('too_big');
+      const text = await f.text(); let obj; try { obj = JSON.parse(text); } catch { throw new Error('bad_sync_file'); }
+      if (obj?.format === 'calendar') return calUnlockScreen([{ name: f.name, obj, st: readSyncState(obj, 'calendar') }], f.name, null);
+      takeFile(text, f.name, null); unlockScreen();
+    } catch (e) { pickScreen(say(e?.name === 'NotFoundError' || e?.name === 'NotReadableError' || e?.name === 'SecurityError' ? new Error('cant_read') : e), true); }
   });
-  const nc = LS.get('asp-phone-nc') ?? {}, server = h('input', { type: 'text', inputmode: 'url', autocomplete: 'off', placeholder: 'https://cloud.example.com', 'aria-label': 'Nextcloud address', value: nc.server ?? '' }),
-    user = h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'none', placeholder: 'User name', 'aria-label': 'Nextcloud user name', value: nc.user ?? '' }),
-    pass = h('input', { type: 'password', autocomplete: 'off', placeholder: 'App password (made in Nextcloud)', 'aria-label': 'Nextcloud app password' }),
+  const nc = LS.get('asp-phone-nc') ?? {}, server = h('input', { type: 'text', inputmode: 'url', autocomplete: 'url', placeholder: 'https://cloud.example.com', 'aria-label': 'Nextcloud address', value: nc.server ?? '' }),
+    user = h('input', { type: 'text', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', placeholder: 'Cloud user name (not your email)', 'aria-label': 'Nextcloud user name, not your email', value: nc.user ?? '' }),
+    pass = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'App password (made in Nextcloud)', 'aria-label': 'Nextcloud app password' }),
     folder = h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'none', placeholder: 'Folder (empty = top folder)', 'aria-label': 'Nextcloud folder', value: nc.folder ?? '' });
-  const connect = (mk, label) => async (ev) => {
-    const b = ev.currentTarget; b.disabled = true; b.textContent = 'Connecting…';
-    try { const conn = await mk(); const best = await newestFrom(conn); takeFile(best.text, best.name, conn); unlockScreen(); }
-    catch (e) { pickScreen(say(e), true); }
+  const connect = (mk) => async (ev) => {
+    const b = ev?.currentTarget ?? connectBtn; b.disabled = true; b.textContent = 'Connecting…';
+    try {
+      const conn = await mk();
+      if (want.value === 'cal') { const files = await calReadAll(conn); if (!files.length) throw new Error('cloud_nocal'); return calUnlockScreen(files, conn.name, conn); }
+      const best = await newestFrom(conn); takeFile(best.text, best.name, conn); unlockScreen();
+    } catch (e) { pickScreen(say(e), true, e?.message === 'cloud_email'); }
   };
+  const doNc = connect(() => { const c = { server: server.value.trim(), user: user.value.trim(), folder: folder.value.trim() }; if (!c.server || !c.user || !pass.value) throw new Error('cloud_auth'); LS.set('asp-phone-nc', c); if (c.user.includes('@') && !allowAt) throw new Error('cloud_email'); return nextcloud({ ...c, pass: pass.value }); });
+  const connectBtn = h('button', { class: 'b', type: 'submit' }, 'Connect and open');
+  const ncForm = h('form', { autocomplete: 'on', onsubmit: (e) => { e.preventDefault(); doNc(); } }, server, user, pass, folder, h('div', { class: 'row' }, connectBtn));
   const sections = [
-    h('h2', {}, 'Open your data'), h('p', { class: 'mini' }, 'First, on your computer, open Adim Starting Point, go to “Phone & sync” and press “Take my data out”. Wait until your sync tool has put the file on your cloud.'), msg(m, err),
-    h('div', { class: 'card' }, h('h3', { class: 'first' }, 'Choose the file'), h('p', { class: 'mini' }, 'The simplest way. The file is called adim-starting-point.sync….json. On Android you can also install this page and use Share → Adim Starting Point from your cloud app.'), file),
+    h('h2', {}, 'Open your data'), h('p', { class: 'mini' }, 'First, on your computer, open Adim Starting Point. For the whole board go to “Phone & sync” and press “Take my data out”. For the calendar only, turn on “Calendar sync with your phone” in Settings. Wait until your sync tool has put the file on your cloud.'), msg(m, err),
+    atWarn ? h('div', { class: 'row' }, h('button', { class: 'b ghost', onclick: () => { allowAt = true; pickScreen('OK. Type the app password and press “Connect and open” to use the name as typed.', false); } }, 'My cloud user name really contains an @: use it anyway')) : null,
+    h('div', { class: 'card' }, h('label', { class: 'first' }, 'What do you want to open?'), want),
+    h('div', { class: 'card' }, h('h3', { class: 'first' }, 'Choose the file'), h('p', { class: 'mini' }, 'The simplest way. The file is called adim-starting-point.sync….json (whole board) or adim-starting-point-calendar-sync….json (calendar). On Android you can also install this page and use Share → Adim Starting Point from your cloud app.'), file),
     h('div', { class: 'card' }, h('h3', { class: 'first' }, 'Connect your Nextcloud'), h('p', { class: 'mini' }, 'Make an app password in Nextcloud (Settings → Security). It is used only from this page, held in memory, and gone when you close the page. The cloud must allow this page (CORS), see the guide.'),
-      server, user, pass, folder,
-      h('div', { class: 'row' }, h('button', { class: 'b', onclick: connect(() => { const c = { server: server.value.trim(), user: user.value.trim(), folder: folder.value.trim() }; if (!c.server || !c.user || !pass.value) throw new Error('cloud_auth'); LS.set('asp-phone-nc', c); return nextcloud({ ...c, pass: pass.value }); }) }, 'Connect and open'))),
+      h('p', { class: 'mini' }, 'Log in to the cloud with your user name (for example asp-maria), not your email, when you make the app password, and use that same user name on the phone page. The desktop app shows it on the Account screen, with a Copy button.'), ncForm),
   ];
   if (CFG.dropboxAppKey) sections.push(h('div', { class: 'card' }, h('h3', { class: 'first' }, 'Connect Dropbox'), h('p', { class: 'mini' }, 'This page only sees its own folder inside Dropbox (Apps → the app folder), nothing else. In the desktop app, choose that same folder as the synced folder.'),
-    h('div', { class: 'row' }, h('button', { class: 'b', onclick: async () => { try { location.href = await dropboxStart(CFG.dropboxAppKey, location.origin + '/phone/'); } catch (e) { pickScreen(say(e), true); } } }, 'Connect Dropbox'))));
+    h('div', { class: 'row' }, h('button', { class: 'b', onclick: async () => { try { sessionStorage.setItem('asp-phone-want', want.value); location.href = await dropboxStart(CFG.dropboxAppKey, location.origin + '/phone/'); } catch (e) { pickScreen(say(e), true); } } }, 'Connect Dropbox'))));
   sections.push(h('p', { class: 'mini' }, 'Your data and passphrase are used only in this page. Nothing is sent to asp.adim.cc.'));
   page(...sections);
 }
 async function newestFrom(conn) {
-  const list = (await conn.list()).filter((f) => f.size <= MAX_BYTES).sort((a, b) => b.mtime - a.mtime).slice(0, 6);
+  const list = (await conn.list()).filter((f) => f.size <= MAX_BYTES && !isCalName(f.name)).sort((a, b) => b.mtime - a.mtime).slice(0, 6);
   let best = null;
   for (const f of list) {
     try { const text = await conn.read(f.name), st = readSyncState(JSON.parse(text)); if (!best || st.rev > best.st.rev || (st.rev === best.st.rev && f.mtime > best.mtime)) best = { ...f, text, st }; } catch (e) { if (/^cloud_(auth|cors|timeout)/.test(e?.message)) throw e; }
@@ -143,7 +223,7 @@ function unlockScreen(m, err) {
   const st = S.state, blocked = st.mode !== 'errand';
   const pass = h('input', { type: 'password', 'aria-label': 'Sync passphrase', autocomplete: 'off', placeholder: 'Sync passphrase' });
   const go = async () => {
-    try { const r = await openSync(S.file, pass.value); if ((r.data.dataVersion ?? 1) > DATA_VERSION) throw new Error('newer'); S.data = r.data; S.pass = pass.value; S.file = null; await startApp(); }
+    try { const r = await openSync(S.file, pass.value); if ((r.data.dataVersion ?? 1) > DATA_VERSION) throw new Error('newer'); S.data = migrate(r.data, DATA_VERSION); S.pass = pass.value; S.file = null; await startApp(); }
     catch (e) { unlockScreen(say(e), true); }
   };
   pass.addEventListener('keydown', (e) => e.key === 'Enter' && go());
@@ -157,7 +237,7 @@ function unlockScreen(m, err) {
 async function startApp() {
   if (S.started) return; S.started = true;
   $app.replaceChildren(h('p', { class: 'boot' }, 'Opening…'));
-  await import('./app.js');
+  await import('./app.js?v=0.6.1');
 }
 
 // ------------------------------------------------------------ start
@@ -165,6 +245,7 @@ async function takeShared() {
   try {
     const c = await caches.open('asp-share'), r = await c.match('/phone/shared-file');
     if (!r) return false; const text = await r.text(); await c.delete('/phone/shared-file');
+    const obj = JSON.parse(text); if (obj?.format === 'calendar') { calUnlockScreen([{ name: 'Shared file', obj, st: readSyncState(obj, 'calendar') }], 'Shared file', null); return 'cal'; }
     takeFile(text, 'Shared file', null); return true;
   } catch { return false; }
 }
@@ -177,10 +258,12 @@ async function takeShared() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/phone/sw.js', { scope: '/phone/' }).catch(() => {});
   const q = new URLSearchParams(location.search);
   try {
-    if (q.get('shared') && await takeShared()) { history.replaceState(null, '', '/phone/'); return unlockScreen(); }
+    if (q.get('shared')) { const t = await takeShared(); if (t) { history.replaceState(null, '', '/phone/'); return t === 'cal' ? undefined : unlockScreen(); } }
     if (q.get('code') && CFG.dropboxAppKey) {
       history.replaceState(null, '', '/phone/'); page(h('p', { class: 'boot' }, 'Connecting Dropbox…'));
-      const conn = await dropboxFinish(CFG.dropboxAppKey, location.origin + '/phone/', q.get('code'), q.get('state')), best = await newestFrom(conn); takeFile(best.text, best.name, conn); return unlockScreen();
+      const conn = await dropboxFinish(CFG.dropboxAppKey, location.origin + '/phone/', q.get('code'), q.get('state'));
+      if (sessionStorage.getItem('asp-phone-want') === 'cal') { const files = await calReadAll(conn); if (!files.length) throw new Error('cloud_nocal'); return calUnlockScreen(files, conn.name, conn); }
+      const best = await newestFrom(conn); takeFile(best.text, best.name, conn); return unlockScreen();
     }
     if (q.get('error')) history.replaceState(null, '', '/phone/');
   } catch (e) { return pickScreen(say(e), true); }

@@ -8,7 +8,10 @@ import { newData, apply, view, needsCarryOver, effectiveDef, DATA_VERSION } from
 import { migrate, MIGRATIONS } from './migrate.js';
 import { checkForUpdate } from './update-check.js';
 import { toCSV, toJSON, parseImport } from './exporters.js';
-import { sealSync, openSync, readSyncState, syncFileName, SYNC_NAME_RE, SYNC_MIN, MAX_BYTES } from './syncfile.js';
+import { sealSync, openSync, readSyncState, syncFileName, SYNC_NAME_RE, SYNC_MIN, MAX_BYTES, calFileName, isCalName } from './syncfile.js';
+import { calOf, mergeCalendar } from './calendar.js';
+import { toICS, localZone, wallOf } from './ical.js';
+import { calendarRpc } from './calendar-rpc.js';
 
 export const LICENSE_PUBLIC_KEYS = ['MCowBQYDK2VwAyEAo9gASMc+ZlcWl74CdaFMdl45XPr0FPRdmzdDN8pKjFI='];
 export const LICENSE_URL = 'https://license.adim.cc';
@@ -32,6 +35,12 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
   const syFile = join(dir, 'sync.json');
   let sy = readJson(syFile, { folder: null, lastRev: 0, errand: false });
   const saveSy = () => writeJson(syFile, sy);
+  // Calendar settings that belong to THIS computer (never part of your data or of any sync file): the optional live .ics file, and the two-way calendar sync.
+  const clFile = join(dir, 'calendar-local.json'), clRaw = readJson(clFile, {});
+  let cl = { publish: { folder: null, titles: true, ...(clRaw.publish ?? {}) }, sync: { on: false, lastRev: 0, ...(clRaw.sync ?? {}) } };
+  const saveCl = () => writeJson(clFile, cl);
+  let syncPassMem = null;      // the sync passphrase, kept in memory only after you typed it, so you type it once per start. Forgotten when the app locks or closes.
+  const zone = () => localZone(), wallNow = () => wallOf(now(), zone());
   const logNet = (what, ok, detail = '') => {
     const l = readJson(logFile, []); l.unshift({ ts: now(), what, ok, detail: String(detail).slice(0, 120) });
     writeJson(logFile, l.slice(0, 60));
@@ -86,13 +95,28 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
   const fullView = () => {
     needData();
     const v = view(def, data, now());
-    return { ...v, sync: { configured: !!sy.folder, errand: !!sy.errand }, license: licState(), needsCarryOver: needsCarryOver(data, now()), carryItems: data.todos.filter((t) => t.marker === 'today' && t.state !== 'done').length, appVersion };
+    return { ...v, sync: { configured: !!sy.folder, errand: !!sy.errand, calendar: !!cl.sync.on }, license: licState(), needsCarryOver: needsCarryOver(data, now()), carryItems: data.todos.filter((t) => t.marker === 'today' && t.state !== 'done').length, appVersion };
   };
   const persist = (next) => {
     store.snapshot(); // one automatic snapshot per day
-    data = next; store.save(data);
+    data = next; store.save(data); publishIfChanged();
   };
   const mustWrite = () => { if (!MUTATING_OK.has(licState().state)) throw new Error('read_only'); if (sy.errand) throw new Error('errand_on'); };
+  const licOk = () => { if (!MUTATING_OK.has(licState().state)) throw new Error('read_only'); };
+  /** The sync passphrase: the one just typed, or the one remembered in memory this session. */
+  const passOf = (p, strict = false) => { const x = p != null && p !== '' ? p : syncPassMem; if (x == null || x === '') throw new Error('sync_need_passphrase'); return syncPass(x, strict); };
+
+  // ----- the optional live calendar file for the desktop (read by GNOME Calendar, Thunderbird, KDE and others). NOT encrypted: that is said plainly in the app.
+  let pubSig = '';
+  function publishIfChanged(force = false) {
+    if (!cl.publish.folder || !data || !MUTATING_OK.has(licState().state)) return false;
+    const c = calOf(data), sg = c.events.map((e) => e.id + ':' + e.updated).join(',') + '|' + cl.publish.titles;
+    if (!force && sg === pubSig) return false;
+    try {
+      const f = join(cl.publish.folder, 'adim-starting-point-calendar.ics');
+      writeFileSync(f + '.tmp', toICS(c.events, { zone: zone(), titles: cl.publish.titles, alarms: false, now: now() }), { mode: 0o600 }); renameSync(f + '.tmp', f); pubSig = sg; return true;
+    } catch { return false; }
+  }
 
   // ----- sync folder helpers
   /** The newest sync file in the folder (judged by the plain state in it), or {none:true}, or {error}. */
@@ -111,8 +135,8 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     return best ? { ...best, all } : { none: true, all };
   }
   function syncStatus() {
-    if (!sy.folder) return { status: 'off', errand: false, lastRev: sy.lastRev };
-    const r = scanFolder(), base = { folder: sy.folder, errand: !!sy.errand, lastRev: sy.lastRev };
+    if (!sy.folder) return { status: 'off', errand: false, lastRev: sy.lastRev, passKnown: !!syncPassMem };
+    const r = scanFolder(), base = { folder: sy.folder, errand: !!sy.errand, lastRev: sy.lastRev, passKnown: !!syncPassMem };
     if (r.error) return { ...base, status: 'folder_missing', remote: null };
     const st = r.state ?? null;
     const remote = st && { mode: st.mode, rev: st.rev, writer: st.writer, updated: st.updated, holder: st.holder };
@@ -129,6 +153,16 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     for (const name of r.all) if (name !== r.name) { try { unlinkSync(join(sy.folder, name)); n++; } catch { /* ignore */ } }
     return n;
   }
+  /** The valid calendar files in the folder, [{name, file, state}], or null if the folder cannot be read. */
+  function calFolder() {
+    let names; try { names = readdirSync(sy.folder); } catch { return null; }
+    const out = [];
+    for (const n of names) {
+      if (!isCalName(n)) continue;
+      try { const f = join(sy.folder, n), st = statSync(f); if (!st.isFile() || st.size > MAX_BYTES) continue; const file = JSON.parse(readFileSync(f, 'utf8')); out.push({ name: n, file, state: readSyncState(file, 'calendar') }); } catch { /* not a calendar file: ignore */ }
+    }
+    return out;
+  }
   const syncPass = (p, strict = false) => { const x = String(p ?? ''); if (x.length < (strict ? SYNC_MIN : 8)) throw new Error(strict ? 'sync_passphrase_short' : 'passphrase_short'); return x; };   // new sync files need 12+; older 8-character files can still be opened
 
   const methods = {
@@ -142,13 +176,13 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     },
     boot() {
       if (store.exists() && store.needsPassphrase() && !data) return { locked: true, license: licState() };
-      ensureData(); return { locked: false, view: fullView() };
+      ensureData(); publishIfChanged(); return { locked: false, view: fullView() };
     },
     unlock({ passphrase }) { ensureData(passphrase); return { locked: false, view: fullView(), viaRecovery: store.loadedVia() === 'recovery' }; },
     /** Lock the app now: forget the data and the passphrase in memory. Only possible when a passphrase protects the data file. */
     lock() {
       if (!store.hasPassphrase()) throw new Error('no_passphrase');
-      data = null; store.lock(); return { locked: true };
+      data = null; syncPassMem = null; pubSig = ''; store.lock(); return { locked: true };
     },
     view: () => fullView(),
     dispatch({ action }) {
@@ -244,7 +278,7 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     },
     async 'sync.startErrand'({ passphrase, confirm, holder }) {
       needData(); mustWrite(); if (!sy.folder) throw new Error('sync_no_folder');
-      const r = scanFolder(), pass = syncPass(passphrase, !r.file); if (r.error) throw new Error('folder_missing');
+      const r = scanFolder(), pass = passOf(passphrase, !r.file); if (r.error) throw new Error('folder_missing');
       if (r.state?.mode === 'home' && r.state.writer === 'phone' && r.state.rev > sy.lastRev) throw new Error('sync_apply_first'); // the phone left changes that are not here yet
       if (r.state?.mode === 'errand' && r.state.rev > sy.lastRev) throw new Error('errand_elsewhere');
       if (r.file) await openSync(r.file, pass);                                                 // a typo must not lock you out of the file you already have: it has to match the passphrase of the file in the folder
@@ -252,16 +286,16 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
       const rev = Math.max(sy.lastRev, r.state?.rev ?? 0) + 1;
       store.snapshot('before-errand');
       writeSync(await sealSync(data, pass, { mode: 'errand', rev, writer: 'desktop', holder: String(holder || 'Phone').slice(0, 40) }, now()));
-      sy.errand = true; sy.lastRev = rev; saveSy(); tidy();
+      syncPassMem = pass; sy.errand = true; sy.lastRev = rev; saveSy(); tidy();
       return { ...syncStatus(), view: fullView() };
     },
     /** Bring the data back. If the phone checked in, its changes replace the data here (after a snapshot). If not, nothing happens unless force:true, which keeps this computer's data and drops the phone's edits. */
     async 'sync.bringBack'({ passphrase, force }) {
       needData(); if (!MUTATING_OK.has(licState().state)) throw new Error('read_only'); if (!sy.folder) throw new Error('sync_no_folder');
-      const pass = syncPass(passphrase), r = scanFolder(); if (r.error) throw new Error('folder_missing');
+      const pass = passOf(passphrase), r = scanFolder(); if (r.error) throw new Error('folder_missing');
       const st = r.state;
       if (st && st.mode === 'home' && st.writer === 'phone' && st.rev > sy.lastRev) {
-        const { data: remote } = await openSync(r.file, pass);
+        const { data: remote } = await openSync(r.file, pass); syncPassMem = pass;
         const next = parseImport(remote, def);
         if (next.dataVersion > dataVersion) throw new Error('data_newer_than_app');
         store.snapshot('before-sync-apply'); next.appVersion = appVersion; data = next; store.save(data);
@@ -270,6 +304,7 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
       }
       if (!force) return { applied: false, waiting: true, ...syncStatus() };
       if (r.file) await openSync(r.file, pass);
+      syncPassMem = pass;
       const rev = Math.max(sy.lastRev, st?.rev ?? 0) + 1;
       writeSync(await sealSync(data, pass, { mode: 'home', rev, writer: 'desktop' }, now()));
       sy.errand = false; sy.lastRev = rev; saveSy(); tidy();
@@ -279,8 +314,66 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     'sync.tidy'() { needData(); if (!sy.folder) throw new Error('sync_no_folder'); const removed = tidy(); return { removed, ...syncStatus() }; },
     'sync.disconnect'({ deleteFile }) {
       if (sy.errand) throw new Error('errand_on');
-      if (deleteFile && sy.folder) { try { for (const n of readdirSync(sy.folder)) if (SYNC_NAME_RE.test(n)) unlinkSync(join(sy.folder, n)); } catch { /* ignore */ } }
-      sy = { folder: null, lastRev: 0, errand: false }; saveSy(); return syncStatus();
+      if (deleteFile && sy.folder) { try { for (const n of readdirSync(sy.folder)) if (SYNC_NAME_RE.test(n) && !isCalName(n)) unlinkSync(join(sy.folder, n)); } catch { /* ignore */ } }
+      syncPassMem = null; sy = { folder: null, lastRev: 0, errand: false }; saveSy(); return syncStatus();
+    },
+
+    // ----- the calendar (shared with the phone page): range, due, import, export.ics, share.build, delete.all. Nothing here goes over the network.
+    ...calendarRpc({ def, get: () => { needData(); return data; }, put: (n) => persist(n), canEdit: () => { needData(); mustWrite(); }, canShare: () => { needData(); licOk(); }, remind: () => MUTATING_OK.has(licState().state), view: () => fullView(), now }),
+    // ----- a live .ics file in a folder of your choice, for the calendar program of your desktop. Not encrypted, and the app says so.
+    'calendar.publish.state': () => ({ folder: cl.publish.folder, titles: cl.publish.titles, file: cl.publish.folder ? join(cl.publish.folder, 'adim-starting-point-calendar.ics') : null }),
+    'calendar.publish.set'({ folder, titles }) {
+      needData(); mustWrite();
+      const f = String(folder ?? cl.publish.folder ?? '');
+      if (!isAbsolute(f) || !existsSync(f) || !statSync(f).isDirectory()) throw new Error('folder_missing');
+      try { const t = join(f, '.asp-write-test'); writeFileSync(t, 'x'); unlinkSync(t); } catch { throw new Error('folder_not_writable'); }
+      cl.publish = { folder: resolve(f), titles: titles !== false }; saveCl(); publishIfChanged(true); return methods['calendar.publish.state']();
+    },
+    'calendar.publish.stop'({ deleteFile }) {
+      if (deleteFile && cl.publish.folder) { try { unlinkSync(join(cl.publish.folder, 'adim-starting-point-calendar.ics')); } catch { /* already gone */ } }
+      cl.publish = { folder: null, titles: true }; saveCl(); pubSig = ''; return methods['calendar.publish.state']();
+    },
+    // ----- two-way calendar sync with your phone, through the same folder as Phone and sync. Your computer stays editable the whole time: the copies are merged, the newest edit of each event wins.
+    'calendar.sync.state'() {
+      const files = cl.sync.on && sy.folder ? calFolder() : null;
+      return { on: !!cl.sync.on, folder: sy.folder, errand: !!sy.errand, passKnown: !!syncPassMem, files: files?.length ?? 0, lastRev: cl.sync.lastRev, last: cl.sync.last ?? null };
+    },
+    async 'calendar.sync.enable'({ passphrase, confirm }) {
+      needData(); licOk(); if (!sy.folder) throw new Error('sync_no_folder');
+      const files = calFolder(), main = scanFolder(), pass = passOf(passphrase, !files.length && !main.file);
+      if (!files.length && !main.file && String(confirm ?? '') !== pass) throw new Error('passphrase_mismatch');
+      if (!files.length && main.file) await openSync(main.file, pass);                 // one passphrase for everything: it has to fit the file that is already there
+      cl.sync.on = true; saveCl(); syncPassMem = pass;
+      return methods['calendar.sync.run']({ passphrase: pass });
+    },
+    'calendar.sync.disable'({ deleteFiles }) {
+      if (deleteFiles && sy.folder) { try { for (const n of readdirSync(sy.folder)) if (isCalName(n)) unlinkSync(join(sy.folder, n)); } catch { /* ignore */ } }
+      cl.sync = { on: false, lastRev: 0 }; saveCl(); return methods['calendar.sync.state']();
+    },
+    /** Reads the calendar files in the folder, merges them into the calendar here, and writes one new merged file if anything here is not in them yet. */
+    async 'calendar.sync.run'({ passphrase } = {}) {
+      needData(); licOk(); if (sy.errand) throw new Error('errand_on'); if (!sy.folder) throw new Error('sync_no_folder'); if (!cl.sync.on) return { ok: true, off: true };
+      const pass = passOf(passphrase), files = calFolder(); if (files === null) throw new Error('folder_missing');
+      let remote = { events: [], deleted: [] }, maxRev = cl.sync.lastRev;
+      for (const f of files) {
+        const { data: d } = await openSync(f.file, pass, 'calendar');                                // a wrong passphrase stops here, before anything is changed
+        remote = mergeCalendar(remote, d.calendar ?? {}, now()); maxRev = Math.max(maxRev, f.state.rev);
+      }
+      syncPassMem = pass;
+      const before = calOf(data), merged = mergeCalendar(before, remote, now());
+      if (merged.changed) { store.snapshot('before-calendar-merge'); persist(apply(def, data, { type: 'mergeCalendar', remote }, now())); }
+      const now_ = calOf(data), sig = (c) => c.events.map((e) => e.id + ':' + e.updated).sort().join(',') + '|' + c.deleted.map((t) => t.id + ':' + t.ts).sort().join(',');
+      const needPush = !files.length || files.length > 1 || sig(now_) !== sig(mergeCalendar({ events: [], deleted: [] }, remote, now()));
+      let pushed = false;
+      if (needPush) {
+        const rev = maxRev + 1, f = join(sy.folder, calFileName(rev));
+        const body = await sealSync({ calendar: { events: now_.events, deleted: now_.deleted } }, pass, { mode: 'home', rev, writer: 'desktop' }, now(), 'calendar');
+        writeFileSync(f + '.tmp', JSON.stringify(body), { mode: 0o600 }); renameSync(f + '.tmp', f);
+        for (const old of files) { try { unlinkSync(join(sy.folder, old.name)); } catch { /* ignore */ } }   // only the files that were read and merged above
+        maxRev = rev; pushed = true;
+      }
+      cl.sync.lastRev = maxRev; cl.sync.last = { ts: now(), merged: merged.changed, pushed }; saveCl();
+      return { ok: true, merged: merged.changed, pushed, view: merged.changed ? fullView() : null };
     },
     // Protecting or unprotecting your own data file is always allowed, even when the subscription has lapsed.
     'passphrase.set'({ passphrase, confirm }) {

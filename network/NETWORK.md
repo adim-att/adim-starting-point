@@ -19,9 +19,11 @@ Phone and sync (errand mode) makes **no network request from the desktop app**, 
 
 | To | Method | Sent |
 |---|---|---|
-| The Nextcloud address the user typed, `.../remote.php/dav/files/<user>/<folder>/` | PROPFIND, GET, PUT (WebDAV), Basic authentication | The user name and an app password (held in memory only), and the encrypted sync file. |
+| The Nextcloud address the user typed, `.../remote.php/dav/files/<user>/<folder>/` | PROPFIND, GET, PUT, DELETE (WebDAV), Basic authentication | The user name and an app password (held in memory only), and the encrypted sync file. DELETE is used only in calendar-only mode, for older `adim-starting-point-calendar-sync.r<rev>.json` files the page has just read and merged. |
 | Dropbox (`api.dropboxapi.com`, `content.dropboxapi.com`), only if a Dropbox app key is configured in `phone/config.json` | POST (OAuth 2 with PKCE, then file list, download, upload) | A short-lived access token and the encrypted sync file, limited to the app's own folder. |
 
 The `phone/.htaccess` widens the page's Content-Security-Policy to `connect-src 'self' https:` for that folder only, because the cloud address is the user's choice; scripts are still limited to `script-src 'self'`. `phone/sw.js` is a service worker whose only job is to receive a file shared to the page and hand it over once; it does not cache the site or run in the background. Desktop reminders use the local desktop notification service and contain a fixed generic text.
+
+**The calendar** (desktop) adds no network request. Reminders are local desktop notifications. Importing, exporting and sharing read and write files the user chooses. The optional two-way calendar sync with the phone page reads and writes `adim-starting-point-calendar-sync.r<rev>.json` in the same local folder as Phone and sync (`core/service.js`, `calendar.sync.*`); the sync passphrase is held in memory only. The optional live `.ics` file is written to a local folder the user picks, unencrypted, off by default.
 
 The program keeps a list of its last 60 requests (`network-log.json`) and shows it to the user on the Account screen.

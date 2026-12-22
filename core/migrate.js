@@ -1,6 +1,9 @@
 // Moves saved data from an older layout to the current one. Each step is small, pure and tested.
 // Rule: a step may only add or reshape data. It never throws data away.
-export const MIGRATIONS = []; // { from: 1, to: 2, run(data, def) => data }  (none yet: layout 1 is current)
+// 1 -> 2: the calendar. Adds data.calendar (not asked yet, no events). Nothing is removed or changed.
+export const MIGRATIONS = [
+  { from: 1, to: 2, run: (d) => ({ ...d, calendar: d.calendar && Array.isArray(d.calendar.events) ? d.calendar : { enabled: null, events: [], deleted: [] } }) },
+];
 
 export function migrate(data, target, migrations = MIGRATIONS, def = null) {
   let d = structuredClone(data);

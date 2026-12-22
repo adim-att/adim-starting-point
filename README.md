@@ -1,6 +1,6 @@
 # Adim Starting Point: the parts you can inspect
 
-[Adim Starting Point](https://asp.adim.cc) is a desktop to-do board for Linux, sold by subscription. The full program is not open source. This repository publishes the parts that decide whether you can trust it, so that customers, auditors and authorities can read them and check them:
+[Adim Starting Point](https://asp.adim.cc) is a desktop to-do board for GNU/Linux (with a phone page for Android), sold by subscription. It is designed only for the GNU/Linux and Android ecosystem; there are no plans for Windows, Mac or iPhone versions, and running under Windows' WSL is not supported. The full program is not open source. This repository publishes the parts that decide whether you can trust it, so that customers, auditors and authorities can read them and check them:
 
 **The story behind it:** [How I built Adim Starting Point](https://adim.cc/how-i-built-adim-starting-point/), where the idea came from, what it did for me, and how I built it.
 

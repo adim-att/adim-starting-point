@@ -45,6 +45,16 @@ A single JSON object:
 
 A wrong passphrase and a changed file are indistinguishable by design: both fail the GCM tag check.
 
+## The calendar file (format 1, `"format": "calendar"`)
+
+The optional two-way calendar sync uses a second, smaller file in the same folder: `adim-starting-point-calendar-sync.r<rev>.json`. It has the same layout and the same encryption as above, with these differences:
+
+* `"format": "calendar"`, and `state.mode` is always `"home"`. A reader of the main sync file ignores calendar files, and the calendar reader ignores main files.
+* The `aad` is `asp-cal-1|<rev>|<mode>|<writer>|<updated>`.
+* The plaintext is `{ "data": { "calendar": { "events": [...], "deleted": [{ "id": "...", "ts": <ms> }] } }, "savedAt": "<updated>" }`. `events` are the calendar events as in an export; `deleted` are tombstones, kept 90 days.
+* **Both sides may write at any time.** A writer reads every calendar file in the folder, merges them (per event the newest `updated` wins, a deletion wins over an older edit), writes one new file with `rev = highest rev read + 1`, and then removes only the files it read and merged. A file it has not read is never removed.
+* The same sync passphrase protects both files.
+
 ## What the passphrase is
 
 A separate **sync passphrase** (8 characters or more), chosen when you first take your data out. It is never stored by the app or the phone page; you type it each time. It is not your app passphrase. Anyone who gets the file and can guess the passphrase can read your data, so use a strong one. The number of PBKDF2 rounds only slows guessing down; it does not replace a good passphrase.
@@ -59,4 +69,4 @@ That the file exists, its size and when it changed, and the plain `state` (versi
 
 ## Limits
 
-The "one place at a time" rule is kept by the file, not by a server. The program refuses to edit while its own state says the data is out, but it cannot stop you from copying an old file back or editing a copy elsewhere. If two devices write at the same time, the one with the higher `rev` wins and the other's changes are not merged.
+The "one place at a time" rule is kept by the file, not by a server. The program refuses to edit while its own state says the data is out, but it cannot stop you from copying an old file back or editing a copy elsewhere. If two devices write at the same time, the one with the higher `rev` wins and the other's changes are not merged. (The calendar file is the exception: it is merged, see above.)

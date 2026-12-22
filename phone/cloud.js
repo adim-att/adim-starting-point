@@ -2,7 +2,7 @@
 // What is stored there is only the encrypted sync file (see SYNC-FORMAT.md). The sync passphrase never leaves this page, and neither do your passwords:
 // they are used for the requests you start and are kept in memory only.
 // A connector is { name, list(), read(name), write(name, text) }. list() returns [{ name, mtime, size }].
-import { SYNC_NAME_RE } from './syncfile.js';
+import { SYNC_NAME_RE } from './syncfile.js?v=0.6.1';
 
 const te = new TextEncoder();
 const b64 = (u8) => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
@@ -49,6 +49,7 @@ export function nextcloud({ server, user, pass, folder = '' }) {
     },
     async read(name) { return (await req(url(name), { headers: { Authorization: auth } })).text(); },
     async write(name, text) { await req(url(name), { method: 'PUT', headers: { Authorization: auth, 'Content-Type': 'application/json' }, body: text }); },
+    async remove(name) { await req(url(name), { method: 'DELETE', headers: { Authorization: auth } }); },   // only ever called for old calendar files that were read and merged
   };
 }
 
@@ -86,5 +87,6 @@ export function dropbox(token) {
     },
     async read(name) { return (await req('https://content.dropboxapi.com/2/files/download', { method: 'POST', headers: { ...auth, 'Dropbox-API-Arg': arg({ path: '/' + name }) } })).text(); },
     async write(name, text) { await req('https://content.dropboxapi.com/2/files/upload', { method: 'POST', headers: { ...auth, 'Dropbox-API-Arg': arg({ path: '/' + name, mode: 'overwrite', mute: true }), 'Content-Type': 'application/octet-stream' }, body: text }); },
+    async remove(name) { await req('https://api.dropboxapi.com/2/files/delete_v2', { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ path: '/' + name }) }); },
   };
 }

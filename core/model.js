@@ -1,9 +1,10 @@
 // The user's data and the actions that change it. Pure: every action takes the state and returns a new one.
 import { compute } from './formula.js';
+import { cleanEvent, calOf, emptyCalendar, mergeCalendar, dayNum, dayStr, minOf, fromMin, MAX_EVENTS } from './calendar.js';
 
 export const MARKERS = ['veryHigh', 'high', 'ongoing', 'today'];
 export const STATES = ['open', 'partly', 'done'];
-export const DATA_VERSION = 1;
+export const DATA_VERSION = 2;   // 2: the calendar (data.calendar)
 export const DUE_KINDS = ['before', 'by', 'on'];
 export const MAX_TEXT = 8000, MAX_NOTES = 20000, MAX_PINNED = 5; // long enough to paste a script or a list of commands
 const uid = () => Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
@@ -47,7 +48,7 @@ export function newData(def, now = Date.now()) {
   for (const c of def.columns) ratings[c.id] = { status: 50, prospect: 50 };
   return {
     dataVersion: DATA_VERSION, structureVersion: def.structureVersion, created: now,
-    ratings, todos: [], principles: [], notes: [], log: [],
+    ratings, todos: [], principles: [], notes: [], log: [], calendar: emptyCalendar(),
     settings: { overrides: { weights: {}, dependencies: {}, markers: {}, warningBelow: null }, day: { date: isoDay(now), careerShare: null, resolved: false } },
   };
 }
@@ -119,6 +120,8 @@ const logAdd = (data, entry, now) => data.log.unshift({ id: uid(), ts: now, undo
 /** Apply one action. Returns the new data. Throws Error(code) for bad input. */
 export function apply(def, data0, action, now = Date.now()) {
   const data = structuredClone(data0);
+  if (!data.calendar || !Array.isArray(data.calendar.events)) data.calendar = emptyCalendar();
+  if (!Array.isArray(data.calendar.deleted)) data.calendar.deleted = [];
   const colIds = new Set(def.columns.map((c) => c.id));
   const pillars = new Set(def.pillars.map((p) => p.id));
   const a = action;
@@ -213,6 +216,7 @@ export function apply(def, data0, action, now = Date.now()) {
       data.todos = data.todos.filter((t) => keep.has(t.id));
       for (const t of data.todos) if (t.blockedBy && !find(data.todos, t.blockedBy)) t.blockedBy = null;
       for (const n of data.notes) if (n.todoId && !find(data.todos, n.todoId)) n.todoId = null;
+      for (const e of data.calendar.events) if (e.todoId && !find(data.todos, e.todoId)) { e.todoId = null; e.updated = now; }
       return data;
     }
     case 'deleteTodo': {
@@ -220,6 +224,7 @@ export function apply(def, data0, action, now = Date.now()) {
       data.todos = data.todos.filter((t) => !gone.has(t.id));
       for (const t of data.todos) if (gone.has(t.blockedBy)) t.blockedBy = null;
       for (const n of data.notes) if (gone.has(n.todoId)) n.todoId = null;
+      for (const e of data.calendar.events) if (gone.has(e.todoId)) { e.todoId = null; e.updated = now; }
       return data;
     }
     case 'undoLog': {
@@ -281,6 +286,64 @@ export function apply(def, data0, action, now = Date.now()) {
       data.settings.day = { date: today, careerShare: null, resolved: true };
       return data;
     }
+
+    // ----- the calendar
+    case 'calendarEnable': data.calendar.enabled = !!a.value; return data;
+    case 'addEvent': {
+      if (data.calendar.events.length >= MAX_EVENTS) throw new Error('too_many_events');
+      const ev = cleanEvent(a.event, now); if (ev.todoId && !find(data.todos, ev.todoId)) ev.todoId = null;
+      data.calendar.events.push(ev); return data;
+    }
+    case 'updateEvent': {
+      const i = data.calendar.events.findIndex((x) => x.id === a.id); if (i < 0) throw new Error('not_found');
+      const old = data.calendar.events[i], ev = cleanEvent({ ...old, ...(a.patch ?? {}) }, now, old); if (ev.todoId && !find(data.todos, ev.todoId)) ev.todoId = null;
+      data.calendar.events[i] = ev; return data;
+    }
+    case 'deleteEvent': {
+      if (!data.calendar.events.some((x) => x.id === a.id)) throw new Error('not_found');
+      data.calendar.events = data.calendar.events.filter((x) => x.id !== a.id); data.calendar.deleted.push({ id: a.id, ts: now }); return data;
+    }
+    // One day of a repeating event: leave it out ("this event only"), or change it ("this event only": it becomes a normal event of its own).
+    case 'deleteOccurrence': {
+      const old = data.calendar.events.find((x) => x.id === a.id); if (!old) throw new Error('not_found');
+      if (!old.rrule) return apply(def, data, { type: 'deleteEvent', id: a.id }, now);
+      const i = data.calendar.events.indexOf(old); data.calendar.events[i] = cleanEvent({ ...old, exdates: [...old.exdates, a.date] }, now, old); return data;
+    }
+    case 'updateOccurrence': {
+      const old = data.calendar.events.find((x) => x.id === a.id); if (!old?.rrule) throw new Error('not_found');
+      const span = minOf(old.end) - minOf(old.start), start = old.allDay ? a.date : a.date + old.start.slice(10);
+      const one = cleanEvent({ ...old, uid: undefined, start, end: old.allDay ? dayStr(dayNum(a.date) + (dayNum(old.end) - dayNum(old.start))) : fromMin(minOf(start) + span), ...(a.patch ?? {}), rrule: null, exdates: [] }, now);
+      if (one.todoId && !find(data.todos, one.todoId)) one.todoId = null;
+      const i = data.calendar.events.indexOf(old); data.calendar.events[i] = cleanEvent({ ...old, exdates: [...old.exdates, a.date] }, now, old); data.calendar.events.push(one); return data;
+    }
+    // This day and all the ones after it.
+    case 'deleteFollowing': {
+      const old = data.calendar.events.find((x) => x.id === a.id); if (!old) throw new Error('not_found');
+      if (!old.rrule || dayNum(a.date) <= dayNum(old.start)) return apply(def, data, { type: 'deleteEvent', id: a.id }, now);
+      const i = data.calendar.events.indexOf(old);
+      data.calendar.events[i] = cleanEvent({ ...old, rrule: { ...old.rrule, count: null, until: dayStr(dayNum(a.date) - 1) }, exdates: old.exdates.filter((d) => d < a.date) }, now, old); return data;
+    }
+    case 'updateFollowing': {
+      const old = data.calendar.events.find((x) => x.id === a.id); if (!old?.rrule) throw new Error('not_found');
+      if (dayNum(a.date) <= dayNum(old.start)) return apply(def, data, { type: 'updateEvent', id: a.id, patch: a.patch }, now);
+      const i = data.calendar.events.indexOf(old), span = minOf(old.end) - minOf(old.start), start = old.allDay ? a.date : a.date + old.start.slice(10);
+      const next = cleanEvent({ ...old, uid: undefined, start, end: old.allDay ? dayStr(dayNum(a.date) + (dayNum(old.end) - dayNum(old.start))) : fromMin(minOf(start) + span), exdates: old.exdates.filter((d) => d >= a.date), ...(a.patch ?? {}) }, now);
+      if (next.todoId && !find(data.todos, next.todoId)) next.todoId = null;
+      data.calendar.events[i] = cleanEvent({ ...old, rrule: { ...old.rrule, count: null, until: dayStr(dayNum(a.date) - 1) }, exdates: old.exdates.filter((d) => d < a.date) }, now, old);
+      data.calendar.events.push(next); return data;
+    }
+    // Events that were read from a file. One that is already here (same uid) is skipped, so reading the same file twice adds nothing.
+    case 'importEvents': {
+      const have = new Set(data.calendar.events.map((x) => x.uid));
+      for (const raw of Array.isArray(a.events) ? a.events : []) {
+        if (data.calendar.events.length >= MAX_EVENTS) break;
+        let ev; try { ev = cleanEvent(raw, now); } catch { continue; }
+        if (have.has(ev.uid)) continue; have.add(ev.uid); ev.todoId = null; data.calendar.events.push(ev);
+      }
+      return data;
+    }
+    case 'clearCalendar': { for (const e of data.calendar.events) data.calendar.deleted.push({ id: e.id, ts: now }); data.calendar.events = []; return data; }
+    case 'mergeCalendar': { const m = mergeCalendar(data.calendar, a.remote ?? {}, now); data.calendar.events = m.events; data.calendar.deleted = m.deleted; return data; }
     default: throw new Error('unknown_action');
   }
 }
