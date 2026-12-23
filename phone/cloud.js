@@ -2,7 +2,7 @@
 // What is stored there is only the encrypted sync file (see SYNC-FORMAT.md). The sync passphrase never leaves this page, and neither do your passwords:
 // they are used for the requests you start and are kept in memory only.
 // A connector is { name, list(), read(name), write(name, text) }. list() returns [{ name, mtime, size }].
-import { SYNC_NAME_RE } from './syncfile.js?v=0.6.1';
+import { SYNC_NAME_RE } from './syncfile.js?v=0.7.0';
 
 const te = new TextEncoder();
 const b64 = (u8) => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };

@@ -1,6 +1,6 @@
 # Every network request the program makes
 
-The program has no telemetry, analytics, crash reporting, advertising or third-party libraries that contact the internet. The only code that makes requests is `core/service.js` (via `fetchFn`) and `core/update-check.js`. The window itself loads only local files (Content-Security-Policy `connect-src 'self'`).
+The program has no telemetry, analytics, crash reporting, advertising or third-party libraries that contact the internet. The code that makes requests is `core/service.js` (via `fetchFn`), `core/update-check.js`, and, only for an AI on the same computer, `core/ai-rpc.js`. The window itself loads only local files (Content-Security-Policy `connect-src 'self'`).
 
 | When | To | Method | Sent |
 |---|---|---|---|
@@ -25,5 +25,16 @@ Phone and sync (errand mode) makes **no network request from the desktop app**, 
 The `phone/.htaccess` widens the page's Content-Security-Policy to `connect-src 'self' https:` for that folder only, because the cloud address is the user's choice; scripts are still limited to `script-src 'self'`. `phone/sw.js` is a service worker whose only job is to receive a file shared to the page and hand it over once; it does not cache the site or run in the background. Desktop reminders use the local desktop notification service and contain a fixed generic text.
 
 **The calendar** (desktop) adds no network request. Reminders are local desktop notifications. Importing, exporting and sharing read and write files the user chooses. The optional two-way calendar sync with the phone page reads and writes `adim-starting-point-calendar-sync.r<rev>.json` in the same local folder as Phone and sync (`core/service.js`, `calendar.sync.*`); the sync passphrase is held in memory only. The optional live `.ics` file is written to a local folder the user picks, unencrypted, off by default.
+
+**The AI helper** (off by default) adds **no request to the internet**:
+
+| What | Where | Sent |
+|---|---|---|
+| The connector for an AI program the user connects (Claude Desktop, Claude Code or another MCP program) | A **Unix socket file** `<data folder>/ai/asp-ai.sock` (folder mode 0700, file mode 0600), open only while the connector is switched on. Not a network port. The program the user connects starts `bridge/mcp-bridge.cjs`, which talks to the socket. | Only what the user allowed with the category switches (to-dos, calendar, notes, structure), never anything marked “keep away from any AI”. What the AI program then sends to its company is outside this program. |
+| Chat with an AI on the same computer (Ollama, or an OpenAI-compatible server such as llama.cpp or LM Studio), only after the user set it up and tested it | `http://127.0.0.1:<port>` or `http://localhost:<port>` only. `localBase` in `core/ai.js` refuses every other address, and requests are made with `redirect: 'error'`. | The user's question and a text summary of the data the user allowed. |
+
+Each of the local-AI requests is written to the program's own request list marked “(on this computer)”.
+
+**Spell checking** (off by default, in Settings): on Linux the browser engine inside Electron downloads a dictionary for the user's language from Google the first time it is switched on. That is done by the engine, not by this program's code, and carries no text of the user's.
 
 The program keeps a list of its last 60 requests (`network-log.json`) and shows it to the user on the Account screen.

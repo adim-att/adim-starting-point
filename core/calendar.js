@@ -62,6 +62,7 @@ export function cleanEvent(e, now = Date.now(), prev = null) {
     exdates: rrule ? [...new Set((Array.isArray(e.exdates) ? e.exdates : []).filter(isDate))].sort().slice(0, MAX_EXDATES) : [],
     reminders: cleanReminders(e.reminders), color: COLORS.includes(e.color) ? e.color : 'green',
     todoId: typeof e.todoId === 'string' && e.todoId ? e.todoId.slice(0, 40) : null,
+    ...(e.noAi === true ? { noAi: true } : {}),   // “keep this away from any AI”
     created: prev?.created ?? now, updated: now,
   };
 }

@@ -3,7 +3,8 @@ import { compute } from './formula.js';
 import { cleanEvent, calOf, emptyCalendar, mergeCalendar, dayNum, dayStr, minOf, fromMin, MAX_EVENTS } from './calendar.js';
 
 export const MARKERS = ['veryHigh', 'high', 'ongoing', 'today'];
-export const STATES = ['open', 'partly', 'done'];
+export const STATES = ['open', 'partly', 'done', 'failed'];   // failed: tried, and it cannot be done. It leaves the Board and the Today list, and never counts as finished.
+const closed = (t) => t.state === 'done' || t.state === 'failed';
 export const DATA_VERSION = 2;   // 2: the calendar (data.calendar)
 export const DUE_KINDS = ['before', 'by', 'on'];
 export const MAX_TEXT = 8000, MAX_NOTES = 20000, MAX_PINNED = 5; // long enough to paste a script or a list of commands
@@ -98,12 +99,12 @@ export function view(def, data, now = Date.now()) {
     const suggested = t.column ? r.markers[t.column] : null;
     const blocked = !!t.blockedBy && !doneIds.has(t.blockedBy) && data.todos.some((x) => x.id === t.blockedBy);
     const marker = t.marker ?? suggested;
-    const pinned = r.warning.active && t.column === d.warning.column && t.state !== 'done';
+    const pinned = r.warning.active && t.column === d.warning.column && !closed(t);
     const conflicts = Object.values(t.fit ?? {}).includes('conflicts');
     const linkedNotes = ['veryHigh', 'high', 'today'].includes(marker)
       ? data.notes.filter((n) => (n.todoId && n.todoId === t.id) || (n.columnId && n.columnId === t.column)) : [];
     const kids = data.todos.filter((x) => x.parent === t.id);
-    return { ...t, due: t.due ?? null, dueInfo: t.state === 'done' ? null : dueInfo(t.due, now), marker, manualMarker: t.marker ?? null, suggested, blocked, pinned, conflicts, linkedNotes,
+    return { ...t, due: t.due ?? null, dueInfo: closed(t) ? null : dueInfo(t.due, now), marker, manualMarker: t.marker ?? null, suggested, blocked, pinned, conflicts, linkedNotes,
       depth: depthOf(data.todos, t), childCount: kids.length, childrenDone: kids.filter((k) => k.state === 'done').length };
   });
   return { def: d, data, computed: r, careerShare: share, todos, day: data.settings.day, now, columnOrder: columnOrder(d, data) };
@@ -151,7 +152,7 @@ export function apply(def, data0, action, now = Date.now()) {
       const sibs = data.todos.filter((x) => x.parent === t.parent && x.pillar === t.pillar && x.column === t.column);
       // The screen says which item it shows right above this one (a.under). Fall back to the previous open sibling in the data.
       let prev = a.under ? sibs.find((x) => x.id === a.under && x.id !== t.id) : null;
-      if (!prev) { const i = sibs.findIndex((x) => x.id === t.id); prev = sibs.slice(0, Math.max(i, 0)).reverse().find((x) => x.state !== 'done') ?? null; }
+      if (!prev) { const i = sibs.findIndex((x) => x.id === t.id); prev = sibs.slice(0, Math.max(i, 0)).reverse().find((x) => !closed(x)) ?? null; }
       if (!prev) throw new Error('no_previous');
       if (depthOf(data.todos, prev) + 1 + height(data.todos, t.id) > MAX_DEPTH) throw new Error('too_deep');
       data.todos = data.todos.filter((x) => x.id !== t.id); t.parent = prev.id; data.todos.push(t); return data;
@@ -177,6 +178,7 @@ export function apply(def, data0, action, now = Date.now()) {
       const p = a.patch ?? {};
       if ('text' in p) { t.text = str(p.text, MAX_TEXT).trim() || t.text; }
       if ('notes' in p) t.notes = str(p.notes, MAX_NOTES);
+      if ('noAi' in p) { if (p.noAi) t.noAi = true; else delete t.noAi; }   // “keep this away from any AI”
       if ('due' in p) t.due = cleanDue(p.due);
       if ('unattainable' in p) t.unattainable = t.pillar === 'goals' && !!p.unattainable;
       if ('marker' in p) { if (p.marker && !MARKERS.includes(p.marker)) throw new Error('bad_marker'); t.marker = p.marker || null; }
@@ -200,7 +202,8 @@ export function apply(def, data0, action, now = Date.now()) {
     case 'setState': {
       const t = find(data.todos, a.id); if (!t) throw new Error('not_found');
       if (!STATES.includes(a.state)) throw new Error('bad_state');
-      const was = t.state; t.state = a.state; t.done = a.state === 'done' ? now : null;
+      const was = t.state; t.state = a.state; t.done = a.state === 'done' ? now : null; t.failedAt = a.state === 'failed' ? now : null;
+      if (a.state === 'failed' && t.marker === 'today') t.marker = null;
       if (a.state === 'done' && was !== 'done' && t.impact) {
         const r = data.ratings[t.impact.column], fields = t.impact.field === 'both' ? ['status', 'prospect'] : [t.impact.field];
         const before = {}, after = {};
@@ -210,9 +213,9 @@ export function apply(def, data0, action, now = Date.now()) {
       return data;
     }
     case 'clearDone': {
-      // Remove finished to-dos, but never one that still has an unfinished sub-item under it.
-      const keep = new Set();
-      for (const t of data.todos) if (t.state !== 'done') for (let c = t; c && !keep.has(c.id); c = find(data.todos, c.parent)) keep.add(c.id);
+      // Remove finished to-dos (or, with which:'failed', the ones marked as failed), but never one that still has an unfinished sub-item under it.
+      const target = a.which === 'failed' ? 'failed' : 'done', keep = new Set();
+      for (const t of data.todos) if (t.state !== target) for (let c = t; c && !keep.has(c.id); c = find(data.todos, c.parent)) keep.add(c.id);
       data.todos = data.todos.filter((t) => keep.has(t.id));
       for (const t of data.todos) if (t.blockedBy && !find(data.todos, t.blockedBy)) t.blockedBy = null;
       for (const n of data.notes) if (n.todoId && !find(data.todos, n.todoId)) n.todoId = null;
@@ -249,6 +252,7 @@ export function apply(def, data0, action, now = Date.now()) {
       const n = find(data.notes, a.id); if (!n) throw new Error('not_found'); const p = a.patch ?? {};
       if ('title' in p) n.title = str(p.title, 120).trim() || n.title;
       if ('text' in p) n.text = str(p.text, MAX_NOTES);
+      if ('noAi' in p) { if (p.noAi) n.noAi = true; else delete n.noAi; }
       if ('todoId' in p) n.todoId = p.todoId && find(data.todos, p.todoId) ? p.todoId : null;
       if ('columnId' in p) n.columnId = p.columnId && colIds.has(p.columnId) ? p.columnId : null;
       if ('pinned' in p) {
@@ -281,8 +285,8 @@ export function apply(def, data0, action, now = Date.now()) {
       // Called once per calendar day. keepToday: carry unfinished Today items over (true) or clear their marker (false).
       const today = isoDay(now);
       if (data.settings.day.date === today) return data;
-      if (a.keepToday === false) for (const t of data.todos) if (t.marker === 'today' && t.state !== 'done') t.marker = null;
-      for (const t of data.todos) if (t.marker === 'today' && t.state === 'done') t.marker = null;
+      if (a.keepToday === false) for (const t of data.todos) if (t.marker === 'today' && !closed(t)) t.marker = null;
+      for (const t of data.todos) if (t.marker === 'today' && closed(t)) t.marker = null;
       data.settings.day = { date: today, careerShare: null, resolved: true };
       return data;
     }
@@ -350,5 +354,5 @@ export function apply(def, data0, action, now = Date.now()) {
 
 /** Does a new day need the "carry over unfinished Today items?" question? */
 export function needsCarryOver(data, now = Date.now()) {
-  return data.settings.day.date !== isoDay(now) && data.todos.some((t) => t.marker === 'today' && t.state !== 'done');
+  return data.settings.day.date !== isoDay(now) && data.todos.some((t) => t.marker === 'today' && !closed(t));
 }

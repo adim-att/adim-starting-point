@@ -2,12 +2,12 @@
 // It opens your encrypted sync file, then runs the same screens as the desktop app (ui/app.js and ui/style.css, copied here unchanged),
 // with a small service in this file in place of the desktop one. Your data and the sync passphrase stay in this page's memory:
 // nothing is stored in the browser except your look settings, and nothing is sent to me. If you connect a cloud, the encrypted file goes to that cloud and nowhere else.
-import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.6.1';
-import { view, apply, newData, DATA_VERSION } from './model.js?v=0.6.1';
-import { migrate } from './migrate.js?v=0.6.1';
-import { mergeCalendar } from './calendar.js?v=0.6.1';
-import { calendarRpc } from './calendar-rpc.js?v=0.6.1';
-import { nextcloud, dropboxStart, dropboxFinish } from './cloud.js?v=0.6.1';
+import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.7.0';
+import { view, apply, newData, DATA_VERSION } from './model.js?v=0.7.0';
+import { migrate } from './migrate.js?v=0.7.0';
+import { mergeCalendar } from './calendar.js?v=0.7.0';
+import { calendarRpc } from './calendar-rpc.js?v=0.7.0';
+import { nextcloud, dropboxStart, dropboxFinish } from './cloud.js?v=0.7.0';
 
 const h = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -237,7 +237,7 @@ function unlockScreen(m, err) {
 async function startApp() {
   if (S.started) return; S.started = true;
   $app.replaceChildren(h('p', { class: 'boot' }, 'Opening…'));
-  await import('./app.js?v=0.6.1');
+  await import('./app.js?v=0.7.0');
 }
 
 // ------------------------------------------------------------ start

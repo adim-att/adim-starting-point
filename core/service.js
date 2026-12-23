@@ -12,13 +12,14 @@ import { sealSync, openSync, readSyncState, syncFileName, SYNC_NAME_RE, SYNC_MIN
 import { calOf, mergeCalendar } from './calendar.js';
 import { toICS, localZone, wallOf } from './ical.js';
 import { calendarRpc } from './calendar-rpc.js';
+import { aiRpc } from './ai-rpc.js';
 
 export const LICENSE_PUBLIC_KEYS = ['MCowBQYDK2VwAyEAo9gASMc+ZlcWl74CdaFMdl45XPr0FPRdmzdDN8pKjFI='];
 export const LICENSE_URL = 'https://license.adim.cc';
 const DAY = 86400;
 const MUTATING_OK = new Set(['active', 'grace']);
 
-export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, licenseUrl = LICENSE_URL, fetchFn = globalThis.fetch, now = () => Date.now(), appVersion = '0.1.0', migrations = MIGRATIONS, config = null, dataVersion = DATA_VERSION }) {
+export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, licenseUrl = LICENSE_URL, fetchFn = globalThis.fetch, aiFetch = fetchFn, now = () => Date.now(), appVersion = '0.1.0', migrations = MIGRATIONS, config = null, dataVersion = DATA_VERSION }) {
   const cfg = config ?? JSON.parse(readFileSync(new URL('./config.json', import.meta.url), 'utf8'));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const store = openStore(dir);
@@ -95,7 +96,8 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
   const fullView = () => {
     needData();
     const v = view(def, data, now());
-    return { ...v, sync: { configured: !!sy.folder, errand: !!sy.errand, calendar: !!cl.sync.on }, license: licState(), needsCarryOver: needsCarryOver(data, now()), carryItems: data.todos.filter((t) => t.marker === 'today' && t.state !== 'done').length, appVersion };
+    const ais = aiH.methods['ai.state']();
+    return { ...v, ai: { localReady: ais.local.ready, suggestions: ais.suggestions, connectorOn: ais.connector.on, rev: ais.rev, dataRev: ais.dataRev }, sync: { configured: !!sy.folder, errand: !!sy.errand, calendar: !!cl.sync.on }, license: licState(), needsCarryOver: needsCarryOver(data, now()), carryItems: data.todos.filter((t) => t.marker === 'today' && t.state !== 'done' && t.state !== 'failed').length, appVersion };
   };
   const persist = (next) => {
     store.snapshot(); // one automatic snapshot per day
@@ -103,6 +105,10 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
   };
   const mustWrite = () => { if (!MUTATING_OK.has(licState().state)) throw new Error('read_only'); if (sy.errand) throw new Error('errand_on'); };
   const licOk = () => { if (!MUTATING_OK.has(licState().state)) throw new Error('read_only'); };
+  // The AI features: settings in ai.json (nothing but switches and the address of a local AI, never data). Everything the AI side holds in memory is dropped on lock.
+  const aiFile = join(dir, 'ai.json');
+  const aiH = aiRpc({ def, get: () => { needData(); return data; }, now, fetchFn: aiFetch, load: () => readJson(aiFile, {}), save: (c) => writeJson(aiFile, c),
+    accept: (action, o = {}) => { needData(); mustWrite(); if (o.snapshot) store.snapshot('before-ai-delete'); persist(apply(def, data, action, now())); return fullView(); }, logNet, canUse: licOk });
   /** The sync passphrase: the one just typed, or the one remembered in memory this session. */
   const passOf = (p, strict = false) => { const x = p != null && p !== '' ? p : syncPassMem; if (x == null || x === '') throw new Error('sync_need_passphrase'); return syncPass(x, strict); };
 
@@ -182,7 +188,7 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     /** Lock the app now: forget the data and the passphrase in memory. Only possible when a passphrase protects the data file. */
     lock() {
       if (!store.hasPassphrase()) throw new Error('no_passphrase');
-      data = null; syncPassMem = null; pubSig = ''; store.lock(); return { locked: true };
+      data = null; syncPassMem = null; pubSig = ''; aiH.forget(); store.lock(); return { locked: true };
     },
     view: () => fullView(),
     dispatch({ action }) {
@@ -318,6 +324,7 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
       syncPassMem = null; sy = { folder: null, lastRev: 0, errand: false }; saveSy(); return syncStatus();
     },
 
+    ...aiH.methods,
     // ----- the calendar (shared with the phone page): range, due, import, export.ics, share.build, delete.all. Nothing here goes over the network.
     ...calendarRpc({ def, get: () => { needData(); return data; }, put: (n) => persist(n), canEdit: () => { needData(); mustWrite(); }, canShare: () => { needData(); licOk(); }, remind: () => MUTATING_OK.has(licState().state), view: () => fullView(), now }),
     // ----- a live .ics file in a folder of your choice, for the calendar program of your desktop. Not encrypted, and the app says so.

@@ -1,4 +1,4 @@
-# Software bill of materials (v0.3.1)
+# Software bill of materials (v0.7.0, no new dependencies since 0.3.1)
 
 The program's own code has **no third-party runtime dependencies** (no npm packages are bundled). It runs inside Electron, which bundles Chromium and Node.js. Their license texts ship inside every installer (`LICENSE.electron.txt` and `LICENSES.chromium.html`, in the install folder).
 

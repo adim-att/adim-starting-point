@@ -7,7 +7,8 @@
 | Folder | What it is |
 |---|---|
 | `engine/` | The formula engine: how ratings turn into "what needs attention first". Pure functions, with tests (`cd engine && node --test`). |
-| `core/` | The data layer: data layout, migrations, snapshots and backup, the signed-update check, the offline license-token check (`verify.js`). |
+| `core/` | The data layer: data layout, migrations, snapshots and backup, the signed-update check, the offline license-token check (`verify.js`), and the optional AI helper (`ai.js`, `ai-rpc.js`, `ai-socket.js`). |
+| `bridge/` | `mcp-bridge.cjs`: the tiny helper that an AI program you connect starts. It only passes messages between that program and a local socket file of the app. Nothing but Node's built-in modules. |
 | `phone/` | The phone page at `asp.adim.cc/phone/`: the loader (`phone.js`), the cloud connectors (`cloud.js`, Nextcloud WebDAV and Dropbox), the small service worker that receives a shared file (`sw.js`), the manifest and the per-folder `.htaccess`. The screens file (`app.js`) is the app's own UI and is not copied here; it is served as a plain file from the page. |
 | `SYNC-FORMAT.md` | The format of the encrypted sync file used by "Phone and sync" (errand mode). Published under CC BY-NC-SA 4.0. The reader/writer is `core/syncfile.js`. |
 | `network/` | `NETWORK.md`: every network request the app makes, what it sends, and where. |
@@ -17,13 +18,14 @@
 
 ## What this repository lets you check
 
-1. **The app has no hidden data collection.** Search the code for `fetch(`: `core/service.js` is the only place the app talks to the network, and `network/NETWORK.md` lists every call.
+1. **The app has no hidden data collection.** Search the code for `fetch(`: `core/service.js` and `core/update-check.js` talk to my servers, `core/ai-rpc.js` talks only to an address on the same computer (and refuses any other), and `network/NETWORK.md` lists every call.
 2. **Your data stays local.** Nothing in `core/` sends your lists anywhere.
 3. **Updates are safe.** `core/migrate.js` and `core/service.js` show the downgrade guard, the snapshots taken before updates and before data migrations, and the refusal to touch data that is newer than the app.
 4. **A download is genuine.** See `release/VERIFY.md`.
 5. **Your encrypted file has no back door.** `core/store.js` shows the format: a random data key encrypts the file (AES-256-GCM), and that key is stored locked under your passphrase and, if you made one, under your recovery key (scrypt). Nothing is sent to the server, so nobody but you can unlock it.
 6. **Phone and sync makes no network request from the desktop app.** `core/syncfile.js` and the sync methods in `core/service.js` only read and write files in a folder the user chose. The files are encrypted (AES-256-GCM, PBKDF2-SHA256, 600,000 rounds) under a separate passphrase that is never stored. See `SYNC-FORMAT.md`. The phone page runs in the browser and talks only to the cloud the user connects (see `phone/cloud.js` and `network/NETWORK.md`).
-7. **The free trial asks for little.** The only extra request is `/v1/trial` (an email address and a random installation ID), listed in `network/NETWORK.md`.
+7. **The AI helper is opt-in and permissioned; deleting always asks.** `core/ai.js` holds the permission checks (four category switches, a separate “allow changes” switch, and the “keep away from any AI” mark that wins over everything, so a marked item can be neither read nor changed), the description and the undo for each change, and the reader for a written list of changes. `core/ai-rpc.js` holds the waiting list (changes wait until the person accepts them; only the connector can be set to “apply at once”, with Undo; deletes and the finishing of a to-do that moves a rating always wait, and a copy of the data is saved before a delete is applied), and the local-only chat (`localBase` accepts only `http://127.0.0.1` or `localhost`, and redirects are refused; the chat can only propose changes, never apply them). `core/ai-socket.js` is the local socket (a file in the app’s own folder, mode 0600, open only while the connector is on). It makes no network connection for the connector. What an AI program does with data it reads is under that company’s terms, not this program’s.
+8. **The free trial asks for little.** The only extra request is `/v1/trial` (an email address and a random installation ID), listed in `network/NETWORK.md`.
 
 ## What is not here
 
