@@ -2,13 +2,14 @@
 // It opens your encrypted sync file, then runs the same screens as the desktop app (ui/app.js and ui/style.css, copied here unchanged),
 // with a small service in this file in place of the desktop one. Your data and the sync passphrase stay in this page's memory:
 // nothing is stored in the browser except your look settings, and nothing is sent to me. If you connect a cloud, the encrypted file goes to that cloud and nowhere else.
-import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.8.0';
-import { view, apply, newData, DATA_VERSION } from './model.js?v=0.8.0';
-import { migrate } from './migrate.js?v=0.8.0';
-import { mergeCalendar } from './calendar.js?v=0.8.0';
-import { calendarRpc } from './calendar-rpc.js?v=0.8.0';
-import { nextcloud, dropboxStart, dropboxFinish } from './cloud.js?v=0.8.0';
-import { insight } from './insight.js?v=0.8.0';
+import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.9.0';
+import { view, apply, newData, DATA_VERSION } from './model.js?v=0.9.0';
+import { migrate } from './migrate.js?v=0.9.0';
+import { mergeCalendar } from './calendar.js?v=0.9.0';
+import { calendarRpc } from './calendar-rpc.js?v=0.9.0';
+import { nextcloud, dropboxStart, dropboxFinish } from './cloud.js?v=0.9.0';
+import { insight } from './insight.js?v=0.9.0';
+import { T, TN, N, setLanguage, chosenLanguage, localeTag, LANGS } from './i18n.js?v=0.9.0';
 
 const h = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -21,17 +22,17 @@ document.documentElement.classList.add('phone');
 const LS = { get: (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode */ } } };
 
 const ERR = {
-  cant_read: 'Your browser could not read that file from where you picked it (this happens with files that are still in a cloud app). Download the file to your phone first, or use “Share” from your cloud app, or connect the cloud below.',
-  bad_sync_file: 'That is not an Adim Starting Point sync file.', too_big: 'That file is too big to be a sync file.', wrong_passphrase: 'Wrong sync passphrase, or the file was changed.',
-  passphrase_short: 'The sync passphrase must have at least 8 characters.', newer: 'This file was made by a newer version of the app. Update this page (reload it) and the desktop app.',
-  cloud_url: 'That does not look like a web address.', cloud_https: 'The address must start with https://.', cloud_auth: 'The cloud refused the sign-in. Check the user name and the app password (not your normal password).',
-  cloud_folder: 'The cloud could not find that folder. Check the folder name, or leave it empty for the top folder.', cloud_empty: 'No sync file was found in that folder. On the computer, press “Take my data out” first, and wait for it to sync.',
-  cloud_timeout: 'The cloud did not answer in time.', cloud_storage: 'Your browser does not allow this page to remember the sign-in step.',
-  cloud_cors: 'Your browser was not allowed to talk to that cloud. Most often the cloud has to be told to accept requests from https://asp.adim.cc (this is called CORS). It is a one-time setting on the cloud; see the guide. You can use “Choose the file” meanwhile.',
-  cloud_email: 'That looks like an email. Use your cloud user name, as shown in the app.', cloud_nocal: 'No calendar file was found in that folder. On the computer, open Settings, then Calendar, and turn on “Calendar sync with your phone” first, then wait for your sync tool.',
-  no_webcrypto: 'This browser cannot do the encryption this page needs. Use a current Chrome, Firefox or Safari.',
+  cant_read: N("Your browser could not read that file from where you picked it (this happens with files that are still in a cloud app). Download the file to your phone first, or use “Share” from your cloud app, or connect the cloud below."),
+  bad_sync_file: N("That is not an Adim Starting Point sync file."), too_big: N("That file is too big to be a sync file."), wrong_passphrase: N("Wrong sync passphrase, or the file was changed."),
+  passphrase_short: N("The sync passphrase must have at least 8 characters."), newer: N("This file was made by a newer version of the app. Update this page (reload it) and the desktop app."),
+  cloud_url: N("That does not look like a web address."), cloud_https: N("The address must start with https://."), cloud_auth: N("The cloud refused the sign-in. Check the user name and the app password (not your normal password)."),
+  cloud_folder: N("The cloud could not find that folder. Check the folder name, or leave it empty for the top folder."), cloud_empty: N("No sync file was found in that folder. On the computer, press “Take my data out” first, and wait for it to sync."),
+  cloud_timeout: N("The cloud did not answer in time."), cloud_storage: N("Your browser does not allow this page to remember the sign-in step."),
+  cloud_cors: N("Your browser was not allowed to talk to that cloud. Most often the cloud has to be told to accept requests from https://asp.adim.cc (this is called CORS). It is a one-time setting on the cloud; see the guide. You can use “Choose the file” meanwhile."),
+  cloud_email: N("That looks like an email. Use your cloud user name, as shown in the app."), cloud_nocal: N("No calendar file was found in that folder. On the computer, open Settings, then Calendar, and turn on “Calendar sync with your phone” first, then wait for your sync tool."),
+  no_webcrypto: N("This browser cannot do the encryption this page needs. Use a current Chrome, Firefox or Safari."),
 };
-const say = (e) => ERR[e?.message] ?? (/^cloud_http_/.test(e?.message ?? '') ? `The cloud answered with an error (${e.message.slice(11)}).` : `Something went wrong (${e?.message ?? e}).`);
+const say = (e) => (ERR[e?.message] ? T(ERR[e.message]) : /^cloud_http_/.test(e?.message ?? '') ? T("The cloud answered with an error ({code}).", { code: e.message.slice(11) }) : T("Something went wrong ({code}).", { code: e?.message ?? e }));
 
 let CFG = { version: '', dropboxAppKey: '' }, def = null;
 const S = { file: null, state: null, pass: '', data: null, dirty: false, src: null, conn: null, started: false, calOnly: false, rev: 0 };
@@ -75,38 +76,38 @@ async function checkIn() {
   const text = JSON.stringify(f), name = syncFileName(f.state.rev), file = new File([text], name, { type: 'application/json' });
   const done = (d) => { S.state = { ...S.state, rev: f.state.rev, mode: 'home', writer: 'phone' }; S.dirty = false; d.close(); window.__aspRender?.(); };
   const d = h('dialog', {}); document.body.append(d); d.addEventListener('close', () => d.remove());
-  const finish = h('button', { class: 'b', onclick: lockAndForget }, 'Finish and forget everything on this page');
-  const keep = h('button', { class: 'b ghost', onclick: () => d.close() }, 'Keep editing');
+  const finish = h('button', { class: 'b', onclick: lockAndForget }, T("Finish and forget everything on this page"));
+  const keep = h('button', { class: 'b ghost', onclick: () => d.close() }, T("Keep editing"));
   if (S.conn) {
-    d.append(h('h3', { class: 'first' }, 'Check in'), h('p', {}, `Saving your changes to ${S.conn.name}…`));
+    d.append(h('h3', { class: 'first' }, T("Check in")), h('p', {}, T("Saving your changes to {name}…", { name: S.conn.name })));
     d.showModal();
     try {
-      await S.conn.write(name, text); done(d); const d2 = h('dialog', {}, h('h3', { class: 'first' }, 'Checked in ✔'), h('p', {}, `The new file (${name}) is in your ${S.conn.name}. When it has synced to your computer, open Adim Starting Point there and press “Bring my data back”.`), h('p', { class: 'mini' }, 'If you keep editing and check in again, the newest check-in is the one that counts.'), h('div', { class: 'row' }, finish, keep));
+      await S.conn.write(name, text); done(d); const d2 = h('dialog', {}, h('h3', { class: 'first' }, T("Checked in ✔")), h('p', {}, T("The new file ({name}) is in your {name2}. When it has synced to your computer, open Adim Starting Point there and press “Bring my data back”.", { name, name2: S.conn.name })), h('p', { class: 'mini' }, T("If you keep editing and check in again, the newest check-in is the one that counts.")), h('div', { class: 'row' }, finish, keep));
       document.body.append(d2); d2.addEventListener('close', () => d2.remove()); d2.showModal();
-    } catch (e) { d.replaceChildren(h('h3', { class: 'first' }, 'Not saved'), h('p', { class: 'err' }, say(e)), h('p', {}, 'Your changes are still here. You can save the file by hand instead:'), manual(), h('div', { class: 'row' }, h('button', { class: 'b ghost', onclick: () => d.close() }, 'Close'))); }
+    } catch (e) { d.replaceChildren(h('h3', { class: 'first' }, T("Not saved")), h('p', { class: 'err' }, say(e)), h('p', {}, T("Your changes are still here. You can save the file by hand instead:")), manual(), h('div', { class: 'row' }, h('button', { class: 'b ghost', onclick: () => d.close() }, T("Close")))); }
     return;
   }
   function manual() {
     const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
     const download = () => window.api.saveFile({ filename: name, mime: 'application/json', content: text });
-    return h('div', { class: 'row' }, canShare ? h('button', { class: 'b', onclick: async () => { try { await navigator.share({ files: [file], title: 'Adim Starting Point sync file' }); done(d); } catch (e) { if (e?.name !== 'AbortError') { download(); done(d); } } } }, 'Share the file') : null,
-      h('button', { class: canShare ? 'b ghost' : 'b', onclick: () => { download(); done(d); } }, 'Download the file'));
+    return h('div', { class: 'row' }, canShare ? h('button', { class: 'b', onclick: async () => { try { await navigator.share({ files: [file], title: T("Adim Starting Point sync file") }); done(d); } catch (e) { if (e?.name !== 'AbortError') { download(); done(d); } } } }, T("Share the file")) : null,
+      h('button', { class: canShare ? "b ghost" : 'b', onclick: () => { download(); done(d); } }, T("Download the file")));
   }
-  d.append(h('h3', { class: 'first' }, 'Check in'), h('p', {}, 'Your changes are in a new file. It still has to get into your synced folder so your computer can see it.'),
-    h('ol', {}, h('li', {}, 'Share it to your sync app (or download it and move it into the synced folder). The name stays as it is; no need to replace anything.'), h('li', {}, 'Wait for it to sync, then press “Bring my data back” in the desktop app.')),
-    manual(), h('div', { class: 'row' }, finish, keep), h('p', { class: 'mini' }, 'This page keeps nothing. If you finish before the file is saved, open the old file again and redo the changes.'));
+  d.append(h('h3', { class: 'first' }, T("Check in")), h('p', {}, T("Your changes are in a new file. It still has to get into your synced folder so your computer can see it.")),
+    h('ol', {}, h('li', {}, T("Share it to your sync app (or download it and move it into the synced folder). The name stays as it is; no need to replace anything.")), h('li', {}, T("Wait for it to sync, then press “Bring my data back” in the desktop app."))),
+    manual(), h('div', { class: 'row' }, finish, keep), h('p', { class: 'mini' }, T("This page keeps nothing. If you finish before the file is saved, open the old file again and redo the changes.")));
   d.showModal();
 }
 window.ASP_PHONE = {
   dirty: () => S.dirty, checkIn: () => (S.calOnly ? calSync(true) : checkIn()), calOnly: () => S.calOnly,
-  settingsExtra: () => [h('h3', {}, 'This phone page'), h('div', { class: 'card' },
-    h('p', {}, `Version ${CFG.version || '?'}. ${S.calOnly ? 'Only your calendar is open here: it is merged with the calendar on your computer, and the newest edit of each event wins. ' : ''}Your data is held in this page only, and is gone when you close it. Your look settings stay on this phone.`),
-    h('div', { class: 'row' }, h('button', { class: 'b', onclick: () => window.ASP_PHONE.checkIn() }, S.calOnly ? (S.dirty ? 'Sync the calendar (save my changes)' : 'Sync the calendar') : S.dirty ? 'Check in (save my changes)' : 'Check in'), h('button', { class: 'b ghost', onclick: () => { if (!S.dirty || confirm('You have changes that are not checked in. Forget everything on this page anyway?')) lockAndForget(); } }, 'Lock and forget')),
-    h('p', { class: 'mini' }, S.conn ? `Connected to ${S.conn.name} (${S.conn.where}) until you close this page.` : 'Not connected to a cloud: you chose the file by hand.'))],
+  settingsExtra: () => [h('h3', {}, T("This phone page")), h('div', { class: 'card' },
+    h('p', {}, T("Version {version}. ", { version: CFG.version || '?' }) + (S.calOnly ? T("Only your calendar is open here: it is merged with the calendar on your computer, and the newest edit of each event wins. ") : '') + T("Your data is held in this page only, and is gone when you close it. Your look settings stay on this phone.")),
+    h('div', { class: 'row' }, h('button', { class: 'b', onclick: () => window.ASP_PHONE.checkIn() }, S.calOnly ? (S.dirty ? T("Sync the calendar (save my changes)") : T("Sync the calendar")) : S.dirty ? T("Check in (save my changes)") : T("Check in")), h('button', { class: 'b ghost', onclick: () => { if (!S.dirty || confirm(T("You have changes that are not checked in. Forget everything on this page anyway?"))) lockAndForget(); } }, T("Lock and forget"))),
+    h('p', { class: 'mini' }, S.conn ? T("Connected to {name} ({where}) until you close this page.", { name: S.conn.name, where: S.conn.where === 'the app folder' ? T("the app folder") : S.conn.where }) : T("Not connected to a cloud: you chose the file by hand.")))],
 };
 
 // ------------------------------------------------------------ opening the file
-const page = (...kids) => $app.replaceChildren(h('div', { class: 'openpage' }, h('div', { class: 'openhead' }, h('img', { src: 'assets/logo.svg', alt: '', width: 36, height: 36 }), h('div', {}, h('strong', {}, 'Adim Starting Point'), h('small', {}, `Phone page${CFG.version ? ' · v' + CFG.version : ''}`))), ...kids));
+const page = (...kids) => $app.replaceChildren(h('div', { class: 'openpage' }, h('div', { class: 'openhead' }, h('img', { src: 'assets/logo.svg', alt: '', width: 36, height: 36 }), h('div', {}, h('strong', {}, T("Adim Starting Point")), h('small', {}, (CFG.version ? T("Phone page · v{version}", { version: CFG.version }) : T("Phone page"))))), ...kids));
 const msg = (m, err) => m ? h('p', { class: err ? 'err' : 'ok', role: 'alert' }, m) : null;
 
 function takeFile(text, src, conn) {
@@ -144,7 +145,7 @@ async function calSync(show) {
       await S.conn.write(calFileName(rev), JSON.stringify(f)); S.rev = rev;
       for (const o of files) { try { await S.conn.remove(o.name); } catch { /* left in place: the computer merges it too and tidies it up */ } }
     } else S.rev = Math.max(S.rev, maxRev);
-    S.dirty = false; if (show) toast(push ? 'Calendar synced.' : 'Calendar is up to date.');
+    S.dirty = false; if (show) toast(push ? T("Calendar synced.") : T("Calendar is up to date."));
   } catch (e) { toast(say(e)); } finally { calBusy = false; window.__aspRender?.(); }
 }
 /** No cloud connection: the calendar goes out as a file that you move into the synced folder yourself. */
@@ -154,13 +155,13 @@ async function calManual() {
   const d = h('dialog', {}); document.body.append(d); d.addEventListener('close', () => d.remove());
   const done = () => { S.rev = f.state.rev; S.dirty = false; d.close(); window.__aspRender?.(); };
   const canShare = !!(navigator.canShare && navigator.canShare({ files: [file] }));
-  d.append(h('h3', { class: 'first' }, 'Save the calendar'), h('p', {}, 'Your calendar is in a new file. Put it into your synced folder (share it to your sync app, or download it and move it there). Your computer merges it the next time it syncs the calendar. Nothing is replaced: the newest edit of each event wins.'),
-    h('div', { class: 'row' }, canShare ? h('button', { class: 'b', onclick: async () => { try { await navigator.share({ files: [file], title: 'Adim Starting Point calendar' }); done(); } catch (e) { if (e?.name !== 'AbortError') { window.api.saveFile({ filename: name, mime: 'application/json', content: text }); done(); } } } }, 'Share the file') : null,
-      h('button', { class: canShare ? 'b ghost' : 'b', onclick: () => { window.api.saveFile({ filename: name, mime: 'application/json', content: text }); done(); } }, 'Download the file'), h('button', { class: 'b ghost', onclick: () => d.close() }, 'Close')));
+  d.append(h('h3', { class: 'first' }, T("Save the calendar")), h('p', {}, T("Your calendar is in a new file. Put it into your synced folder (share it to your sync app, or download it and move it there). Your computer merges it the next time it syncs the calendar. Nothing is replaced: the newest edit of each event wins.")),
+    h('div', { class: 'row' }, canShare ? h('button', { class: 'b', onclick: async () => { try { await navigator.share({ files: [file], title: T("Adim Starting Point calendar") }); done(); } catch (e) { if (e?.name !== 'AbortError') { window.api.saveFile({ filename: name, mime: 'application/json', content: text }); done(); } } } }, T("Share the file")) : null,
+      h('button', { class: canShare ? "b ghost" : 'b', onclick: () => { window.api.saveFile({ filename: name, mime: 'application/json', content: text }); done(); } }, T("Download the file")), h('button', { class: 'b ghost', onclick: () => d.close() }, T("Close"))));
   d.showModal();
 }
 function calUnlockScreen(files, src, conn, m, err) {
-  const pass = h('input', { type: 'password', 'aria-label': 'Sync passphrase', autocomplete: 'off', placeholder: 'Sync passphrase' });
+  const pass = h('input', { type: 'password', 'aria-label': T("Sync passphrase"), autocomplete: 'off', placeholder: T("Sync passphrase") });
   const go = async () => {
     try {
       const { rem, maxRev } = await calMerge(files, pass.value);
@@ -169,15 +170,15 @@ function calUnlockScreen(files, src, conn, m, err) {
     } catch (e) { calUnlockScreen(files, src, conn, say(e), true); }
   };
   pass.addEventListener('keydown', (e) => e.key === 'Enter' && go());
-  page(h('h2', {}, 'Open the calendar'), h('p', { class: 'mini' }, `${src ? src + '. ' : ''}${files.length} calendar file${files.length === 1 ? '' : 's'}, newest version ${Math.max(...files.map((f) => f.st.rev))}.`), msg(m, err),
-    h('div', { class: 'card' }, pass, h('div', { class: 'row' }, h('button', { class: 'b', onclick: go }, 'Open the calendar'), h('button', { class: 'b ghost', onclick: () => pickScreen() }, 'Back')),
-      h('p', { class: 'mini' }, 'This is the same sync passphrase as for the rest of the app. It opens the file here in your browser; it is not sent anywhere. Only the calendar is opened: your to-dos and the rest stay where they are.')));
+  page(h('h2', {}, T("Open the calendar")), h('p', { class: 'mini' }, (src ? src + '. ' : '') + TN("{n} calendar file, newest version {rev}.", "{n} calendar files, newest version {rev}.", files.length, { rev: Math.max(...files.map((f) => f.st.rev)) })), msg(m, err),
+    h('div', { class: 'card' }, pass, h('div', { class: 'row' }, h('button', { class: 'b', onclick: go }, T("Open the calendar")), h('button', { class: 'b ghost', onclick: () => pickScreen() }, T("Back"))),
+      h('p', { class: 'mini' }, T("This is the same sync passphrase as for the rest of the app. It opens the file here in your browser; it is not sent anywhere. Only the calendar is opened: your to-dos and the rest stay where they are."))));
   pass.focus();
 }
 
 function pickScreen(m, err, atWarn) {
-  const want = h('select', { 'aria-label': 'What to open' }, h('option', { value: 'all' }, 'My whole board (errand mode: the computer is read-only meanwhile)'), h('option', { value: 'cal', selected: sessionStorage.getItem('asp-phone-want') === 'cal' }, 'Only my calendar (the computer stays editable)'));
-  const file = h('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'Choose the sync file' });
+  const want = h('select', { 'aria-label': T("What to open") }, h('option', { value: 'all' }, T("My whole board (errand mode: the computer is read-only meanwhile)")), h('option', { value: 'cal', selected: sessionStorage.getItem('asp-phone-want') === 'cal' }, T("Only my calendar (the computer stays editable)")));
+  const file = h('input', { type: 'file', accept: '.json,application/json', 'aria-label': T("Choose the sync file") });
   file.addEventListener('change', async () => {
     const f = file.files[0]; if (!f) return;
     try {
@@ -187,12 +188,12 @@ function pickScreen(m, err, atWarn) {
       takeFile(text, f.name, null); unlockScreen();
     } catch (e) { pickScreen(say(e?.name === 'NotFoundError' || e?.name === 'NotReadableError' || e?.name === 'SecurityError' ? new Error('cant_read') : e), true); }
   });
-  const nc = LS.get('asp-phone-nc') ?? {}, server = h('input', { type: 'text', inputmode: 'url', autocomplete: 'url', placeholder: 'https://cloud.example.com', 'aria-label': 'Nextcloud address', value: nc.server ?? '' }),
-    user = h('input', { type: 'text', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', placeholder: 'Cloud user name (not your email)', 'aria-label': 'Nextcloud user name, not your email', value: nc.user ?? '' }),
-    pass = h('input', { type: 'password', autocomplete: 'current-password', placeholder: 'App password (made in Nextcloud)', 'aria-label': 'Nextcloud app password' }),
-    folder = h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'none', placeholder: 'Folder (empty = top folder)', 'aria-label': 'Nextcloud folder', value: nc.folder ?? '' });
+  const nc = LS.get('asp-phone-nc') ?? {}, server = h('input', { type: 'text', inputmode: 'url', autocomplete: 'url', placeholder: T("https://cloud.example.com"), 'aria-label': T("Nextcloud address"), value: nc.server ?? '' }),
+    user = h('input', { type: 'text', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', placeholder: T("Cloud user name (not your email)"), 'aria-label': T("Nextcloud user name, not your email"), value: nc.user ?? '' }),
+    pass = h('input', { type: 'password', autocomplete: 'current-password', placeholder: T("App password (made in Nextcloud)"), 'aria-label': T("Nextcloud app password") }),
+    folder = h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'none', placeholder: T("Folder (empty = top folder)"), 'aria-label': T("Nextcloud folder"), value: nc.folder ?? '' });
   const connect = (mk) => async (ev) => {
-    const b = ev?.currentTarget ?? connectBtn; b.disabled = true; b.textContent = 'Connecting…';
+    const b = ev?.currentTarget ?? connectBtn; b.disabled = true; b.textContent = T("Connecting…");
     try {
       const conn = await mk();
       if (want.value === 'cal') { const files = await calReadAll(conn); if (!files.length) throw new Error('cloud_nocal'); return calUnlockScreen(files, conn.name, conn); }
@@ -200,19 +201,22 @@ function pickScreen(m, err, atWarn) {
     } catch (e) { pickScreen(say(e), true, e?.message === 'cloud_email'); }
   };
   const doNc = connect(() => { const c = { server: server.value.trim(), user: user.value.trim(), folder: folder.value.trim() }; if (!c.server || !c.user || !pass.value) throw new Error('cloud_auth'); LS.set('asp-phone-nc', c); if (c.user.includes('@') && !allowAt) throw new Error('cloud_email'); return nextcloud({ ...c, pass: pass.value }); });
-  const connectBtn = h('button', { class: 'b', type: 'submit' }, 'Connect and open');
+  const connectBtn = h('button', { class: 'b', type: 'submit' }, T("Connect and open"));
   const ncForm = h('form', { autocomplete: 'on', onsubmit: (e) => { e.preventDefault(); doNc(); } }, server, user, pass, folder, h('div', { class: 'row' }, connectBtn));
+  const lang = h('select', { 'aria-label': T("Language") }, [['system', T("Same as my computer")], ...LANGS].map(([v, l]) => h('option', { value: v, selected: chosenLanguage() === v }, l)));
+  lang.addEventListener('change', async () => { await setLanguage(lang.value); pickScreen(); });
   const sections = [
-    h('h2', {}, 'Open your data'), h('p', { class: 'mini' }, 'First, on your computer, open Adim Starting Point. For the whole board go to “Phone & sync” and press “Take my data out”. For the calendar only, turn on “Calendar sync with your phone” in Settings. Wait until your sync tool has put the file on your cloud.'), msg(m, err),
-    atWarn ? h('div', { class: 'row' }, h('button', { class: 'b ghost', onclick: () => { allowAt = true; pickScreen('OK. Type the app password and press “Connect and open” to use the name as typed.', false); } }, 'My cloud user name really contains an @: use it anyway')) : null,
-    h('div', { class: 'card' }, h('label', { class: 'first' }, 'What do you want to open?'), want),
-    h('div', { class: 'card' }, h('h3', { class: 'first' }, 'Choose the file'), h('p', { class: 'mini' }, 'The simplest way. The file is called adim-starting-point.sync….json (whole board) or adim-starting-point-calendar-sync….json (calendar). On Android you can also install this page and use Share → Adim Starting Point from your cloud app.'), file),
-    h('div', { class: 'card' }, h('h3', { class: 'first' }, 'Connect your Nextcloud'), h('p', { class: 'mini' }, 'Make an app password in Nextcloud (Settings → Security). It is used only from this page, held in memory, and gone when you close the page. The cloud must allow this page (CORS), see the guide.'),
-      h('p', { class: 'mini' }, 'Log in to the cloud with your user name (for example asp-maria), not your email, when you make the app password, and use that same user name on the phone page. The desktop app shows it on the Account screen, with a Copy button.'), ncForm),
+    h('div', { class: 'row' }, h('label', {}, T("Language")), lang),
+    h('h2', {}, T("Open your data")), h('p', { class: 'mini' }, T("First, on your computer, open Adim Starting Point. For the whole board go to “Phone & sync” and press “Take my data out”. For the calendar only, turn on “Calendar sync with your phone” in Settings. Wait until your sync tool has put the file on your cloud.")), msg(m, err),
+    atWarn ? h('div', { class: 'row' }, h('button', { class: 'b ghost', onclick: () => { allowAt = true; pickScreen(T("OK. Type the app password and press “Connect and open” to use the name as typed."), false); } }, T("My cloud user name really contains an @: use it anyway"))) : null,
+    h('div', { class: 'card' }, h('label', { class: 'first' }, T("What do you want to open?")), want),
+    h('div', { class: 'card' }, h('h3', { class: 'first' }, T("Choose the file")), h('p', { class: 'mini' }, T("The simplest way. The file is called adim-starting-point.sync….json (whole board) or adim-starting-point-calendar-sync….json (calendar). On Android you can also install this page and use Share → Adim Starting Point from your cloud app.")), file),
+    h('div', { class: 'card' }, h('h3', { class: 'first' }, T("Connect your Nextcloud")), h('p', { class: 'mini' }, T("Make an app password in Nextcloud (Settings → Security). It is used only from this page, held in memory, and gone when you close the page. The cloud must allow this page (CORS), see the guide.")),
+      h('p', { class: 'mini' }, T("Log in to the cloud with your user name (for example asp-maria), not your email, when you make the app password, and use that same user name on the phone page. The desktop app shows it on the Account screen, with a Copy button.")), ncForm),
   ];
-  if (CFG.dropboxAppKey) sections.push(h('div', { class: 'card' }, h('h3', { class: 'first' }, 'Connect Dropbox'), h('p', { class: 'mini' }, 'This page only sees its own folder inside Dropbox (Apps → the app folder), nothing else. In the desktop app, choose that same folder as the synced folder.'),
-    h('div', { class: 'row' }, h('button', { class: 'b', onclick: async () => { try { sessionStorage.setItem('asp-phone-want', want.value); location.href = await dropboxStart(CFG.dropboxAppKey, location.origin + '/phone/'); } catch (e) { pickScreen(say(e), true); } } }, 'Connect Dropbox'))));
-  sections.push(h('p', { class: 'mini' }, 'Your data and passphrase are used only in this page. Nothing is sent to asp.adim.cc.'));
+  if (CFG.dropboxAppKey) sections.push(h('div', { class: 'card' }, h('h3', { class: 'first' }, T("Connect Dropbox")), h('p', { class: 'mini' }, T("This page only sees its own folder inside Dropbox (Apps → the app folder), nothing else. In the desktop app, choose that same folder as the synced folder.")),
+    h('div', { class: 'row' }, h('button', { class: 'b', onclick: async () => { try { sessionStorage.setItem('asp-phone-want', want.value); location.href = await dropboxStart(CFG.dropboxAppKey, location.origin + '/phone/'); } catch (e) { pickScreen(say(e), true); } } }, T("Connect Dropbox")))));
+  sections.push(h('p', { class: 'mini' }, T("Your data and passphrase are used only in this page. Nothing is sent to asp.adim.cc.")));
   page(...sections);
 }
 async function newestFrom(conn) {
@@ -226,23 +230,23 @@ async function newestFrom(conn) {
 }
 function unlockScreen(m, err) {
   const st = S.state, blocked = st.mode !== 'errand';
-  const pass = h('input', { type: 'password', 'aria-label': 'Sync passphrase', autocomplete: 'off', placeholder: 'Sync passphrase' });
+  const pass = h('input', { type: 'password', 'aria-label': T("Sync passphrase"), autocomplete: 'off', placeholder: T("Sync passphrase") });
   const go = async () => {
     try { const r = await openSync(S.file, pass.value); if ((r.data.dataVersion ?? 1) > DATA_VERSION) throw new Error('newer'); S.data = migrate(r.data, DATA_VERSION); S.pass = pass.value; S.file = null; await startApp(); }
     catch (e) { unlockScreen(say(e), true); }
   };
   pass.addEventListener('keydown', (e) => e.key === 'Enter' && go());
-  page(h('h2', {}, 'Unlock'), h('p', { class: 'mini' }, `${S.src ? S.src + '. ' : ''}Saved ${new Date(st.updated).toLocaleString()} by the ${st.writer}. Version ${st.rev}.`),
-    blocked ? h('div', { class: 'card' }, h('p', { class: 'err' }, 'The data is on your computer, not out here.'), h('p', {}, 'This file says your computer holds the data right now. Editing it here would make two versions. On the computer, press “Take my data out” and let it sync, then open the new file.'), h('div', { class: 'row' }, h('button', { class: 'b ghost', onclick: () => pickScreen() }, 'Choose another file'))) : null,
+  page(h('h2', {}, T("Unlock")), h('p', { class: 'mini' }, (S.src ? S.src + '. ' : '') + T("Saved {when} from: {writer}. Version {rev}.", { when: new Date(st.updated).toLocaleString(localeTag()), writer: st.writer === 'phone' ? T("Phone") : T("Computer"), rev: st.rev })),
+    blocked ? h('div', { class: 'card' }, h('p', { class: 'err' }, T("The data is on your computer, not out here.")), h('p', {}, T("This file says your computer holds the data right now. Editing it here would make two versions. On the computer, press “Take my data out” and let it sync, then open the new file.")), h('div', { class: 'row' }, h('button', { class: 'b ghost', onclick: () => pickScreen() }, T("Choose another file")))) : null,
     msg(m, err),
-    blocked ? null : h('div', { class: 'card' }, pass, h('div', { class: 'row' }, h('button', { class: 'b', onclick: go }, 'Open'), h('button', { class: 'b ghost', onclick: () => pickScreen() }, 'Choose another file')),
-      h('p', { class: 'mini' }, 'This is the sync passphrase you made on the computer. It opens the file here in your browser; it is not sent anywhere.')));
+    blocked ? null : h('div', { class: 'card' }, pass, h('div', { class: 'row' }, h('button', { class: 'b', onclick: go }, T("Open")), h('button', { class: 'b ghost', onclick: () => pickScreen() }, T("Choose another file"))),
+      h('p', { class: 'mini' }, T("This is the sync passphrase you made on the computer. It opens the file here in your browser; it is not sent anywhere."))));
   if (!blocked) pass.focus();
 }
 async function startApp() {
   if (S.started) return; S.started = true;
-  $app.replaceChildren(h('p', { class: 'boot' }, 'Opening…'));
-  await import('./app.js?v=0.8.0');
+  $app.replaceChildren(h('p', { class: 'boot' }, T("Opening…")));
+  await import("./app.js?v=0.9.0");
 }
 
 // ------------------------------------------------------------ start
@@ -250,27 +254,28 @@ async function takeShared() {
   try {
     const c = await caches.open('asp-share'), r = await c.match('/phone/shared-file');
     if (!r) return false; const text = await r.text(); await c.delete('/phone/shared-file');
-    const obj = JSON.parse(text); if (obj?.format === 'calendar') { calUnlockScreen([{ name: 'Shared file', obj, st: readSyncState(obj, 'calendar') }], 'Shared file', null); return 'cal'; }
-    takeFile(text, 'Shared file', null); return true;
+    const obj = JSON.parse(text); if (obj?.format === 'calendar') { calUnlockScreen([{ name: 'Shared file', obj, st: readSyncState(obj, 'calendar') }], T("Shared file"), null); return 'cal'; }
+    takeFile(text, T("Shared file"), null); return true;
   } catch { return false; }
 }
 (async function boot() {
+  try { await setLanguage(chosenLanguage(), false); } catch { /* English */ }
   try {
     CFG = { ...CFG, ...(await (await fetch('/phone/config.json', { cache: 'no-cache' })).json().catch(() => ({}))) };
     def = await (await fetch('/phone/definition.json', { cache: 'no-cache' })).json();
   } catch { /* shown below */ }
-  if (!def) return page(h('h2', {}, 'Could not start'), h('p', {}, 'The page could not load its files. Check your connection and reload.'));
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/phone/sw.js', { scope: '/phone/' }).catch(() => {});
+  if (!def) return page(h('h2', {}, T("Could not start")), h('p', {}, T("The page could not load its files. Check your connection and reload.")));
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register("/phone/sw.js", { scope: '/phone/' }).catch(() => {});
   const q = new URLSearchParams(location.search);
   try {
     if (q.get('shared')) { const t = await takeShared(); if (t) { history.replaceState(null, '', '/phone/'); return t === 'cal' ? undefined : unlockScreen(); } }
     if (q.get('code') && CFG.dropboxAppKey) {
-      history.replaceState(null, '', '/phone/'); page(h('p', { class: 'boot' }, 'Connecting Dropbox…'));
+      history.replaceState(null, '', '/phone/'); page(h('p', { class: 'boot' }, T("Connecting Dropbox…")));
       const conn = await dropboxFinish(CFG.dropboxAppKey, location.origin + '/phone/', q.get('code'), q.get('state'));
       if (sessionStorage.getItem('asp-phone-want') === 'cal') { const files = await calReadAll(conn); if (!files.length) throw new Error('cloud_nocal'); return calUnlockScreen(files, conn.name, conn); }
       const best = await newestFrom(conn); takeFile(best.text, best.name, conn); return unlockScreen();
     }
     if (q.get('error')) history.replaceState(null, '', '/phone/');
   } catch (e) { return pickScreen(say(e), true); }
-  pickScreen(q.get('shared') ? 'The shared file did not arrive. Choose it below instead.' : '', !!q.get('shared'));
+  pickScreen(q.get('shared') ? T("The shared file did not arrive. Choose it below instead.") : '', !!q.get('shared'));
 })();

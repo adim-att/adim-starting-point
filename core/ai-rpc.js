@@ -1,7 +1,7 @@
 // The AI rpc methods for the service: settings, the connector's tool calls, the suggestions inbox, and the chat with a LOCAL AI.
 // Disk access (the settings file) and the way a change is saved are handed in by the service, so this file stays easy to test.
 import { randomBytes } from 'node:crypto';
-import { cleanAi, localBase, runTool, publicTools, checkAction, contextText, describe, inverseOf, findChanges, resolveChanges, FORMAT_PROMPT, SYSTEM_PROMPT, SYSTEM_CHANGES, SYSTEM_NO_CHANGES, QUICK, AI_CATS, CAT_LABEL } from './ai.js';
+import { cleanAi, localBase, runTool, publicTools, checkAction, contextText, describe, inverseOf, findChanges, resolveChanges, FORMAT_PROMPT, SYSTEM_PROMPT, SYSTEM_CHANGES, SYSTEM_NO_CHANGES, languageLine, QUICK, AI_CATS, CAT_LABEL } from './ai.js';
 
 const MAX_INBOX = 30, MAX_CHAT_TEXT = 60000, MAX_CHANGES = 50;
 const rid = () => randomBytes(6).toString('hex');
@@ -27,7 +27,7 @@ export function aiRpc({ def, get, now, fetchFn, load, save, accept, logNet, canU
     const before = structuredClone(get());
     const v = accept(c.action, { snapshot: c.verb === 'delete' });
     let inverse = null; try { inverse = inverseOf(before, get(), c.action); } catch { /* cannot be undone: the copy of the data is the way back */ }
-    changes.unshift({ id: rid(), ts: now(), summary: c.summary, source, inverse, undone: false }); if (changes.length > MAX_CHANGES) changes.length = MAX_CHANGES;
+    changes.unshift({ id: rid(), ts: now(), summary: c.summary, msg: c.msg?.summary, source, inverse, undone: false }); if (changes.length > MAX_CHANGES) changes.length = MAX_CHANGES;
     dataRev++; rev++; return v;
   };
   const makeQueue = (auto, source) => (c) => {
@@ -35,7 +35,7 @@ export function aiRpc({ def, get, now, fetchFn, load, save, accept, logNet, canU
     if (auto && !c.destructive) { applyChange(c, source); return { applied: true, message: 'Done in Adim Starting Point. The user can undo it there.' }; }
     if (inbox.some((x) => x.summary === c.summary && x.detail === c.detail)) return { queued: true, message: 'This is already waiting for the user’s OK in the app.' };
     if (inbox.length >= MAX_INBOX) throw new Error('ai_inbox_full');
-    inbox.push({ id: rid(), kind: c.kind, verb: c.verb, action: c.action, summary: c.summary, detail: c.detail, destructive: !!c.destructive, source, ts: now() }); rev++;
+    inbox.push({ id: rid(), kind: c.kind, verb: c.verb, action: c.action, summary: c.summary, detail: c.detail, msg: c.msg, destructive: !!c.destructive, source, ts: now() }); rev++;
     return { queued: true, message: 'Waiting for the user’s OK in Adim Starting Point (the AI helper panel). Nothing has been changed yet; tell the user to look there.' };
   };
   /** A written list of changes (from the local chat or pasted in): every item is checked, and every one waits for the person's OK. */
@@ -117,10 +117,10 @@ export function aiRpc({ def, get, now, fetchFn, load, save, accept, logNet, canU
     },
     'ai.panel'() {
       return { ...state(),
-        items: inbox.map((x) => ({ id: x.id, kind: x.kind, verb: x.verb, summary: x.summary, detail: x.detail, destructive: x.destructive, source: x.source, ts: x.ts })),
-        changes: changes.map((c) => ({ id: c.id, ts: c.ts, summary: c.summary, source: c.source, undone: c.undone, undoable: !c.undone && !!c.inverse })) };
+        items: inbox.map((x) => ({ id: x.id, kind: x.kind, verb: x.verb, summary: x.summary, detail: x.detail, msg: x.msg, destructive: x.destructive, source: x.source, ts: x.ts })),
+        changes: changes.map((c) => ({ id: c.id, ts: c.ts, summary: c.summary, msg: c.msg, source: c.source, undone: c.undone, undoable: !c.undone && !!c.inverse })) };
     },
-    'ai.suggestions.list': () => ({ items: inbox.map((x) => ({ id: x.id, kind: x.kind, summary: x.summary, detail: x.detail, ts: x.ts })) }),
+    'ai.suggestions.list': () => ({ items: inbox.map((x) => ({ id: x.id, kind: x.kind, summary: x.summary, detail: x.detail, msg: x.msg, ts: x.ts })) }),
     'ai.suggestions.accept'({ id }) {
       const i = inbox.findIndex((x) => x.id === id); if (i < 0) throw new Error('not_found');
       let v;
@@ -164,7 +164,7 @@ export function aiRpc({ def, get, now, fetchFn, load, save, accept, logNet, canU
       return { models, kind, ready: ok, state: state() };
     },
     'ai.local.off'() { cfg = cleanAi({ ...cfg, local: { ...cfg.local, ready: false } }); return persistCfg(); },
-    async 'ai.local.chat.start'({ messages } = {}) {
+    async 'ai.local.chat.start'({ messages, reply } = {}) {
       if (!cfg.local.ready) throw new Error('ai_local_not_ready');
       canUse();
       const base = localBase(cfg.local.url), kind = await detectKind(base), data = get(); gc();
@@ -172,7 +172,7 @@ export function aiRpc({ def, get, now, fetchFn, load, save, accept, logNet, canU
       const hist = (Array.isArray(messages) ? messages : []).slice(-12).filter((m) => m && ['user', 'assistant'].includes(m.role)).map((m) => ({ role: m.role, content: String(m.content ?? '').slice(0, 4000) }));
       if (!hist.length || hist[hist.length - 1].role !== 'user') throw new Error('empty');
       const id = rid(); chats.set(id, { text: '', done: false, error: null, ac: new AbortController(), ts: now() });
-      const act = cfg.local.act; runChat(id, base, kind, cfg.local.model, [{ role: 'system', content: SYSTEM_PROMPT + (act ? SYSTEM_CHANGES : SYSTEM_NO_CHANGES) + '\n\n' + ctx }, ...hist], act, { ...cfg.local.perms });
+      const act = cfg.local.act; runChat(id, base, kind, cfg.local.model, [{ role: 'system', content: SYSTEM_PROMPT + languageLine(reply) + (act ? SYSTEM_CHANGES : SYSTEM_NO_CHANGES) + '\n\n' + ctx }, ...hist], act, { ...cfg.local.perms });
       return { id };
     },
     'ai.local.chat.poll'({ id, from = 0 } = {}) {

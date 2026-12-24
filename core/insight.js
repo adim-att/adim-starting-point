@@ -3,6 +3,7 @@
 // The advice is advice. Nothing in this file blocks, hides or forbids anything.
 import { compute, round1 } from './formula.js';
 import { plainText } from './richtext.js';
+import { M, MN } from './msg.js';
 
 export const DEFAULT_EVERY = { family: 14, near: 30, online: 60 };   // how often to be in touch, in days, when the person has no rhythm of their own
 export const LIMITS = { manyOpenForOthers: 7, tightHeadroom: 10, balanceDays: 30, leverageStep: 10 };
@@ -47,14 +48,14 @@ export function nextSteps(v, limit = 5) {
     if ((byParent.get(t.id) ?? []).some(isOpen)) return;     // its sub-items come first
     const reasons = []; let score = 0;
     const mk = MARK_W[t.marker] ?? 0;
-    if (mk) { score += mk; reasons.push(t.marker === 'veryHigh' ? 'Very High priority' : t.marker === 'high' ? 'High priority' : t.marker === 'today' ? 'Marked for today' : 'Ongoing'); }
+    if (mk) { score += mk; reasons.push(t.marker === 'veryHigh' ? M('Very High priority') : t.marker === 'high' ? M('High priority') : t.marker === 'today' ? M('Marked for today') : M('Ongoing')); }
     const di = t.dueInfo;
-    if (di?.status === 'overdue') { score += 4 + Math.min(2, Math.floor(-di.days / 7)); reasons.push(`overdue by ${-di.days} day${-di.days === 1 ? '' : 's'}`); }
-    else if (di?.status === 'today') { score += 3; reasons.push('due today'); }
-    else if (di?.status === 'soon') { score += 2; reasons.push(`due in ${di.days} day${di.days === 1 ? '' : 's'}`); }
+    if (di?.status === 'overdue') { score += 4 + Math.min(2, Math.floor(-di.days / 7)); reasons.push(MN('overdue by {n} day', 'overdue by {n} days', -di.days)); }
+    else if (di?.status === 'today') { score += 3; reasons.push(M('due today')); }
+    else if (di?.status === 'soon') { score += 2; reasons.push(MN('due in {n} day', 'due in {n} days', di.days)); }
     const u = unblocks(t.id);
-    if (u) { score += 2 * Math.min(u, 3); reasons.push(`unblocks ${u} other to-do${u === 1 ? '' : 's'}`); }
-    if (t.conflicts) { score -= 3; reasons.push('conflicts with one of your principles'); }
+    if (u) { score += 2 * Math.min(u, 3); reasons.push(MN('unblocks {n} other to-do', 'unblocks {n} other to-dos', u)); }
+    if (t.conflicts) { score -= 3; reasons.push(M('conflicts with one of your principles')); }
     ranked.push({ id: t.id, text: plainText(t.text).replace(/\s+/g, ' '), score, reasons, column: t.column ?? null, purpose: purposeOf(t), circle: t.circle ?? null, personId: t.personId ?? null, order: i });
   });
   ranked.sort((a, b) => b.score - a.score || a.order - b.order);
@@ -72,7 +73,7 @@ export function leverage(v) {
     return { id: c.id, name: c.name, gain: round1(gain), effective: round1(base.effective[c.id].status), feeds: def.links.filter((l) => l.from === c.id).map((l) => name[l.to]) };
   });
   rows.sort((a, b) => b.gain - a.gain || a.effective - b.effective);
-  const first = base.warning.active ? { id: base.warning.column, name: name[base.warning.column], why: base.warning.message } : (rows[0]?.gain > 0 ? { id: rows[0].id, name: rows[0].name, why: `A ${step}-point improvement here raises your overall numbers the most (about ${rows[0].gain} points).` } : null);
+  const first = base.warning.active ? { id: base.warning.column, name: name[base.warning.column], why: base.warning.message } : (rows[0]?.gain > 0 ? { id: rows[0].id, name: rows[0].name, why: M('A {step}-point improvement here raises your overall numbers the most (about {gain} points).', { step, gain: rows[0].gain }) } : null);
   const heldBack = [];
   for (const c of def.columns) {
     const own = v.data.ratings[c.id]?.status ?? 0, eff = base.effective[c.id].status, lost = own - eff;
@@ -102,16 +103,16 @@ export function capacity(v, data) {
   const mine = v.todos.filter((t) => purposeOf(t) !== 'me' && isOpen(t) && !t.unattainable);
   const openOthers = mine.length, overdueOthers = mine.filter((t) => t.dueInfo?.status === 'overdue').length;
   const reasons = []; let level = 'comfortable';
-  if (v.computed.warning.active) { level = 'pause'; reasons.push('Myself is below its warning level. The formula says to look after that first, before taking on more for others.'); }
+  if (v.computed.warning.active) { level = 'pause'; reasons.push(M('Myself is below its warning level. The formula says to look after that first, before taking on more for others.')); }
   const below = cols.filter((c) => c.headroom < 0 && c.id !== v.computed.warning.column);
-  for (const c of below) { if (level === 'comfortable') level = 'careful'; reasons.push(`${c.name} (${c.status}) is below your floor of ${c.floor}.`); }
+  for (const c of below) { if (level === 'comfortable') level = 'careful'; reasons.push(M('{name} ({status}) is below your floor of {floor}.', { name: M(c.name), status: c.status, floor: c.floor })); }
   const tight = cols.filter((c) => c.headroom >= 0 && c.headroom < LIMITS.tightHeadroom && c.id !== v.computed.warning.column);
-  for (const c of tight) { if (level === 'comfortable') level = 'careful'; reasons.push(`${c.name} (${c.status}) is only ${c.headroom} above your floor of ${c.floor}.`); }
-  if (level !== 'comfortable' && openOthers >= LIMITS.manyOpenForOthers) reasons.push(`You already have ${openOthers} open to-dos for others. Finishing or moving some may help more than adding new ones.`);
-  if (overdueOthers) reasons.push(`${overdueOthers} to-do${overdueOthers === 1 ? '' : 's'} for others ${overdueOthers === 1 ? 'is' : 'are'} overdue. It is kinder to the other person to say so early if you cannot do it.`);
-  const headline = level === 'pause' ? 'Look after yourself first' : level === 'careful' ? 'Be careful about taking on more' : 'You have room to help';
-  if (level === 'comfortable') reasons.push(openOthers ? `All your abilities are comfortably above your floors, and you have ${openOthers} open to-do${openOthers === 1 ? '' : 's'} for others.` : 'All your abilities are comfortably above your floors, and nothing is planned for others yet.');
-  return { level, headline, reasons, columns: cols, openOthers, overdueOthers, advisory: 'This is advice only. Nothing is blocked.' };
+  for (const c of tight) { if (level === 'comfortable') level = 'careful'; reasons.push(M('{name} ({status}) is only {headroom} above your floor of {floor}.', { name: M(c.name), status: c.status, headroom: c.headroom, floor: c.floor })); }
+  if (level !== 'comfortable' && openOthers >= LIMITS.manyOpenForOthers) reasons.push(M('You already have {n} open to-dos for others. Finishing or moving some may help more than adding new ones.', { n: openOthers }));
+  if (overdueOthers) reasons.push(MN('{n} to-do for others is overdue. It is kinder to the other person to say so early if you cannot do it.', '{n} to-dos for others are overdue. It is kinder to the other person to say so early if you cannot do it.', overdueOthers));
+  const headline = level === 'pause' ? M('Look after yourself first') : level === 'careful' ? M('Be careful about taking on more') : M('You have room to help');
+  if (level === 'comfortable') reasons.push(openOthers ? MN('All your abilities are comfortably above your floors, and you have {n} open to-do for others.', 'All your abilities are comfortably above your floors, and you have {n} open to-dos for others.', openOthers) : M('All your abilities are comfortably above your floors, and nothing is planned for others yet.'));
+  return { level, headline, reasons, columns: cols, openOthers, overdueOthers, advisory: M('This is advice only. Nothing is blocked.') };
 }
 
 /** Who is due to hear from you. A person without a last contact counts from the day they were added. */

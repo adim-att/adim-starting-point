@@ -1,5 +1,6 @@
 // Adim Starting Point: formula engine. Pure functions, no dependencies.
 // All numbers come from a structure definition (definition.json), so the structure can change in an update.
+import { M } from './msg.js';
 
 const clamp = (n, lo = 0, hi = 100) => Math.min(hi, Math.max(lo, Number.isFinite(n) ? n : lo));
 
@@ -61,7 +62,7 @@ export function compute(def, ratings, settings = {}) {
   const warning = {
     active: mine.status < w.below || mine.prospect < w.below,
     column: w.column,
-    message: 'Myself needs attention first. Whatever else is short, address and solve this before anything else.',
+    message: M('Myself needs attention first. Whatever else is short, address and solve this before anything else.'),
   };
 
   const Q = warning.active ? 0 : Math.min(overall.status, overall.prospect);
