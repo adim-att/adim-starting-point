@@ -1,6 +1,6 @@
 # Every network request the program makes
 
-The program has no telemetry, analytics, crash reporting, advertising or third-party libraries that contact the internet. The code that makes requests is `core/service.js` (via `fetchFn`), `core/update-check.js`, and, only for an AI on the same computer, `core/ai-rpc.js`. The window itself loads only local files (Content-Security-Policy `connect-src 'self'`).
+The program has no telemetry, analytics, crash reporting, advertising or third-party libraries that contact the internet. The code that makes requests is `core/service.js` (via `fetchFn`), `core/update-check.js`, `core/feeds.js` (only for the optional reading feature, off by default), and, only for an AI on the same computer, `core/ai-rpc.js`. The window itself loads only local files (Content-Security-Policy `connect-src 'self'`).
 
 | When | To | Method | Sent |
 |---|---|---|---|
@@ -10,6 +10,7 @@ The program has no telemetry, analytics, crash reporting, advertising or third-p
 | Press **Create my cloud account** (paid license only) | `https://license.adim.cc/v1/cloud/create` | POST, JSON | The signed license token and the user name the user typed. The license server asks a Nextcloud for the account; the program never sends or receives a password (Nextcloud emails the user a link to choose it). |
 | Withdraw from the app | `https://license.adim.cc/v1/withdraw` | POST, JSON | The email address, the license key and the statement. The server accepts a withdrawal only when the email and the key belong together |
 | Check for updates (once a day at start, can be switched off) | `https://asp.adim.cc/updates/latest.json` and `latest.json.sig` | GET | Nothing |
+| **Reading from the internet** (From the internet screen; off by default, desktop app only). Only after the user switched it on, and only when the user presses Refresh. Never in the background | The `https://` feed addresses the user typed, one request per address | GET | Only an `Accept` header and the header `User-Agent: AdimStartingPoint/<version> (feed reader on the user's own computer)`. No cookies, no referer, no account, none of the user's data. The website sees the user's internet address and that program name and version, like any visitor |
 
 When the license server is in maintenance mode it answers these requests with HTTP 503 and `{"error":"maintenance","message":...,"until":...}`, and the program shows the message. Apps that already have a license keep working (the token is valid for weeks).
 
@@ -36,5 +37,9 @@ The `phone/.htaccess` widens the page's Content-Security-Policy to `connect-src 
 Each of the local-AI requests is written to the program's own request list marked “(on this computer)”.
 
 **Spell checking** (off by default, in Settings): on Linux the browser engine inside Electron downloads a dictionary for the user's language from Google the first time it is switched on. That is done by the engine, not by this program's code, and carries no text of the user's.
+
+**Reading from the internet** (optional, off by default, `core/feeds.js`). Limits enforced in code and covered by `test/feeds.test.js`: only `https://` addresses typed by the user, without a user name or password in the address; no IP addresses, `localhost`, `.local`, `.internal`, `.lan` or single-word host names; the program never follows a redirect (an answer of 3xx is refused); one GET per source with at most 500 KB read and a 15 second limit; at least 5 minutes between two reads of the same source; at most 10 sources, 30 items per source and 200 items in all. Only RSS 2.0 and Atom are read, and what comes back is turned into plain text (scripts, styles, markup, control and direction-changing characters are dropped). Pictures and scripts from a feed are never loaded, and a link is opened in the user's own browser only when the user clicks it. The items are kept in a separate file (`feeds-cache.json`) in the data folder, not in the data, the backups, the exports or the phone file, and the AI helper has no tool that can read them. Each read is written to the request list as `feed <host>` (the full address, which could hold a token, is not written). Known limit: the check for local addresses looks at the host name as typed, so a public name that its owner points at a local address is not caught; the program still only sends the one GET described above and only reads the answer as text.
+
+The **People** list and the **Insight** screen make **no network request**. They are computed on the computer from the data file. The people list is never given to the AI helper, and it is left out of the phone file unless the user ticks the box that includes it.
 
 The program keeps a list of its last 60 requests (`network-log.json`) and shows it to the user on the Account screen.

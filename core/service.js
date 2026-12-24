@@ -13,6 +13,9 @@ import { calOf, mergeCalendar } from './calendar.js';
 import { toICS, localZone, wallOf } from './ical.js';
 import { calendarRpc } from './calendar-rpc.js';
 import { aiRpc } from './ai-rpc.js';
+import { insight } from './insight.js';
+import { parseVcf } from './vcard.js';
+import { cleanUrl, hostOf, fetchFeed, cleanSettings as cleanFeeds, mergeItems, plain, FEED_LIMITS } from './feeds.js';
 
 export const LICENSE_PUBLIC_KEYS = ['MCowBQYDK2VwAyEAo9gASMc+ZlcWl74CdaFMdl45XPr0FPRdmzdDN8pKjFI='];
 export const LICENSE_URL = 'https://license.adim.cc';
@@ -40,6 +43,22 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
   const clFile = join(dir, 'calendar-local.json'), clRaw = readJson(clFile, {});
   let cl = { publish: { folder: null, titles: true, ...(clRaw.publish ?? {}) }, sync: { on: false, lastRev: 0, ...(clRaw.sync ?? {}) } };
   const saveCl = () => writeJson(clFile, cl);
+  // Reading from the internet (off by default). The settings and what came back live in their own files, never in your data, your backups, your exports or the phone file.
+  const feFile = join(dir, 'feeds.json'), fcFile = join(dir, 'feeds-cache.json');
+  let fe = cleanFeeds(readJson(feFile, {}));
+  const saveFe = () => writeJson(feFile, fe);
+  const readCache = () => { const c = readJson(fcFile, {}); return { items: Array.isArray(c.items) ? c.items : [], fetched: c.fetched && typeof c.fetched === 'object' ? c.fetched : {}, hidden: Array.isArray(c.hidden) ? c.hidden.slice(0, 500) : [] }; };
+  const saveCache = (c) => writeJson(fcFile, c);
+  // What goes into the phone file. The people list stays on this computer unless you chose to send it (People screen). The file says so, so that bringing the data back keeps the list here.
+  const forSync = (d) => (d.settings?.syncPeople ? d : { ...d, people: [], profile: { offers: [], needs: [] }, peopleOmitted: true });
+  /** Data that came back from the phone: if the phone did not have the people list, the one here stays. A person who is no longer in the list loses the link from a to-do. */
+  const fromSync = (next, mine) => {
+    if (next.peopleOmitted) { next.people = Array.isArray(mine?.people) ? mine.people : []; next.profile = mine?.profile ?? { offers: [], needs: [] }; }
+    delete next.peopleOmitted;
+    const ids = new Set((next.people ?? []).map((p) => p.id));
+    for (const t of next.todos) if (t.personId && !ids.has(t.personId)) t.personId = null;
+    return next;
+  };
   let syncPassMem = null;      // the sync passphrase, kept in memory only after you typed it, so you type it once per start. Forgotten when the app locks or closes.
   const zone = () => localZone(), wallNow = () => wallOf(now(), zone());
   const logNet = (what, ok, detail = '') => {
@@ -291,7 +310,7 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
       else if (confirm === undefined || String(confirm) !== pass) throw new Error('passphrase_mismatch');
       const rev = Math.max(sy.lastRev, r.state?.rev ?? 0) + 1;
       store.snapshot('before-errand');
-      writeSync(await sealSync(data, pass, { mode: 'errand', rev, writer: 'desktop', holder: String(holder || 'Phone').slice(0, 40) }, now()));
+      writeSync(await sealSync(forSync(data), pass, { mode: 'errand', rev, writer: 'desktop', holder: String(holder || 'Phone').slice(0, 40) }, now()));
       syncPassMem = pass; sy.errand = true; sy.lastRev = rev; saveSy(); tidy();
       return { ...syncStatus(), view: fullView() };
     },
@@ -302,7 +321,7 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
       const st = r.state;
       if (st && st.mode === 'home' && st.writer === 'phone' && st.rev > sy.lastRev) {
         const { data: remote } = await openSync(r.file, pass); syncPassMem = pass;
-        const next = parseImport(remote, def);
+        const next = fromSync(parseImport(remote, def), data);
         if (next.dataVersion > dataVersion) throw new Error('data_newer_than_app');
         store.snapshot('before-sync-apply'); next.appVersion = appVersion; data = next; store.save(data);
         sy.lastRev = st.rev; sy.errand = false; saveSy(); tidy();
@@ -312,7 +331,7 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
       if (r.file) await openSync(r.file, pass);
       syncPassMem = pass;
       const rev = Math.max(sy.lastRev, st?.rev ?? 0) + 1;
-      writeSync(await sealSync(data, pass, { mode: 'home', rev, writer: 'desktop' }, now()));
+      writeSync(await sealSync(forSync(data), pass, { mode: 'home', rev, writer: 'desktop' }, now()));
       sy.errand = false; sy.lastRev = rev; saveSy(); tidy();
       return { applied: false, forced: true, ...syncStatus(), view: fullView() };
     },
@@ -322,6 +341,54 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
       if (sy.errand) throw new Error('errand_on');
       if (deleteFile && sy.folder) { try { for (const n of readdirSync(sy.folder)) if (SYNC_NAME_RE.test(n) && !isCalName(n)) unlinkSync(join(sy.folder, n)); } catch { /* ignore */ } }
       syncPassMem = null; sy = { folder: null, lastRev: 0, errand: false }; saveSy(); return syncStatus();
+    },
+
+    // ----- insight: only reads your own data and computes. Nothing here goes over the network.
+    'insight.get'() { needData(); const n = now(); return insight(view(def, data, n), n); },
+    /** Adds people from a contacts file (.vcf) you chose: name, first email, first phone number. Nothing else is kept. */
+    'people.importVcard'({ text, circle }) {
+      needData(); mustWrite();
+      const found = parseVcf(text);
+      if (!found.length) throw new Error('vcard_empty');
+      const before = data.people?.length ?? 0;
+      persist(apply(def, data, { type: 'addPeople', people: found.map((p) => ({ ...p, circle: ['family', 'near', 'online'].includes(circle) ? circle : 'near' })) }, now()));
+      return { found: found.length, added: data.people.length - before, view: fullView() };
+    },
+    // ----- reading from the internet (off by default; only what you add; only when you press Refresh; see feeds.js)
+    'feeds.state'() {
+      const c = readCache(), hide = new Set(c.hidden), name = Object.fromEntries(fe.sources.map((x) => [x.id, x.name]));
+      return { on: fe.on, sources: fe.sources.map((x) => ({ ...x, host: hostOf(x.url), fetched: c.fetched[x.id] ?? null })), minGapSec: FEED_LIMITS.minGapSec, maxSources: FEED_LIMITS.sources,
+        items: c.items.filter((i) => !hide.has(i.id) && name[i.src]).map((i) => ({ id: i.id, src: i.src, srcName: name[i.src], title: i.title, link: i.link, linkHost: hostOf(i.link), ts: i.ts, summary: i.summary })) };
+    },
+    'feeds.set'({ on }) { fe.on = on === true; saveFe(); return methods['feeds.state'](); },
+    'feeds.add'({ url, name }) {
+      if (fe.sources.length >= FEED_LIMITS.sources) throw new Error('feed_too_many');
+      const u = cleanUrl(url); if (fe.sources.some((x) => x.url === u)) throw new Error('feed_exists');
+      fe.sources.push({ id: randomBytes(5).toString('hex'), url: u, name: plain(name, FEED_LIMITS.name) || hostOf(u) }); saveFe(); return methods['feeds.state']();
+    },
+    'feeds.remove'({ id }) {
+      fe.sources = fe.sources.filter((x) => x.id !== id); saveFe();
+      const c = readCache(); c.items = c.items.filter((i) => i.src !== id); delete c.fetched[id]; saveCache(c); return methods['feeds.state']();
+    },
+    'feeds.hide'({ id }) { const c = readCache(); c.hidden = [String(id).slice(0, 20), ...c.hidden.filter((x) => x !== id)].slice(0, 500); saveCache(c); return methods['feeds.state'](); },
+    'feeds.clear'() { saveCache({ items: [], fetched: {}, hidden: [] }); return methods['feeds.state'](); },
+    /** Fetches the sources (or one of them). One request each, one after the other. A source that was read less than minGapSec ago is skipped. */
+    async 'feeds.refresh'({ id } = {}) {
+      needData(); licOk(); if (!fe.on) throw new Error('feeds_off');
+      const c = readCache(), results = [];
+      for (const src of fe.sources.filter((x) => !id || x.id === id)) {
+        const last = c.fetched[src.id] ?? 0;
+        if (now() - last < FEED_LIMITS.minGapSec * 1000) { results.push({ id: src.id, ok: true, skipped: true, added: 0 }); continue; }
+        try {
+          const r = await fetchFeed(src.url, { fetchFn, version: appVersion, now: now() });
+          const had = new Set(c.items.map((i) => i.id)); c.items = mergeItems(c.items, src, r.items, now()); c.fetched[src.id] = now();
+          const added = c.items.filter((i) => i.src === src.id && !had.has(i.id)).length;
+          logNet('feed ' + hostOf(src.url).slice(0, 60), true, `${r.items.length} items`); results.push({ id: src.id, ok: true, added });
+        } catch (e) {
+          logNet('feed ' + hostOf(src.url).slice(0, 60), false, e.message); results.push({ id: src.id, ok: false, error: e.message });
+        }
+      }
+      saveCache(c); return { results, ...methods['feeds.state']() };
     },
 
     ...aiH.methods,

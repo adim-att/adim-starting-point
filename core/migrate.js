@@ -1,8 +1,17 @@
 // Moves saved data from an older layout to the current one. Each step is small, pure and tested.
 // Rule: a step may only add or reshape data. It never throws data away.
 // 1 -> 2: the calendar. Adds data.calendar (not asked yet, no events). Nothing is removed or changed.
+// 2 -> 3: who a to-do is for, the people list and the giving floors. Adds data.people (empty), data.profile (empty), settings.give and settings.syncPeople (off).
+//         Every to-do gets purpose 'me', no circle and no person, which is what it always was. Nothing is removed or changed.
 export const MIGRATIONS = [
   { from: 1, to: 2, run: (d) => ({ ...d, calendar: d.calendar && Array.isArray(d.calendar.events) ? d.calendar : { enabled: null, events: [], deleted: [] } }) },
+  { from: 2, to: 3, run: (d) => ({
+    ...d,
+    people: Array.isArray(d.people) ? d.people : [],
+    profile: d.profile && typeof d.profile === 'object' ? d.profile : { offers: [], needs: [] },
+    todos: (d.todos ?? []).map((t) => ({ purpose: 'me', circle: null, personId: null, ...t })),
+    settings: { ...(d.settings ?? {}), give: d.settings?.give ?? { floors: {} }, syncPeople: d.settings?.syncPeople ?? false },
+  }) },
 ];
 
 export function migrate(data, target, migrations = MIGRATIONS, def = null) {

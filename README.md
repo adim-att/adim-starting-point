@@ -7,7 +7,7 @@
 | Folder | What it is |
 |---|---|
 | `engine/` | The formula engine: how ratings turn into "what needs attention first". Pure functions, with tests (`cd engine && node --test`). |
-| `core/` | The data layer: data layout, migrations, snapshots and backup, the signed-update check, the offline license-token check (`verify.js`), and the optional AI helper (`ai.js`, `ai-rpc.js`, `ai-socket.js`). |
+| `core/` | The data layer: data layout, migrations, snapshots and backup, the signed-update check, the offline license-token check (`verify.js`), the people list and the worked-through Insight screen (`insight.js`, `vcard.js`: pure calculation, no network), the optional reading of feeds you chose (`feeds.js`, off by default), and the optional AI helper (`ai.js`, `ai-rpc.js`, `ai-socket.js`). |
 | `bridge/` | `mcp-bridge.cjs`: the tiny helper that an AI program you connect starts. It only passes messages between that program and a local socket file of the app. Nothing but Node's built-in modules. |
 | `phone/` | The phone page at `asp.adim.cc/phone/`: the loader (`phone.js`), the cloud connectors (`cloud.js`, Nextcloud WebDAV and Dropbox), the small service worker that receives a shared file (`sw.js`), the manifest and the per-folder `.htaccess`. The screens file (`app.js`) is the app's own UI and is not copied here; it is served as a plain file from the page. |
 | `SYNC-FORMAT.md` | The format of the encrypted sync file used by "Phone and sync" (errand mode). Published under CC BY-NC-SA 4.0. The reader/writer is `core/syncfile.js`. |
@@ -18,7 +18,7 @@
 
 ## What this repository lets you check
 
-1. **The app has no hidden data collection.** Search the code for `fetch(`: `core/service.js` and `core/update-check.js` talk to my servers, `core/ai-rpc.js` talks only to an address on the same computer (and refuses any other), and `network/NETWORK.md` lists every call.
+1. **The app has no hidden data collection.** Search the code for `fetch(`: `core/service.js` and `core/update-check.js` talk to my servers, `core/feeds.js` (off by default; only when you press Refresh) reads only the `https://` feed addresses you typed and never follows a redirect, `core/ai-rpc.js` talks only to an address on the same computer (and refuses any other), and `network/NETWORK.md` lists every call.
 2. **Your data stays local.** Nothing in `core/` sends your lists anywhere.
 3. **Updates are safe.** `core/migrate.js` and `core/service.js` show the downgrade guard, the snapshots taken before updates and before data migrations, and the refusal to touch data that is newer than the app.
 4. **A download is genuine.** See `release/VERIFY.md`.

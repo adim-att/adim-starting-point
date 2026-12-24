@@ -2,12 +2,13 @@
 // It opens your encrypted sync file, then runs the same screens as the desktop app (ui/app.js and ui/style.css, copied here unchanged),
 // with a small service in this file in place of the desktop one. Your data and the sync passphrase stay in this page's memory:
 // nothing is stored in the browser except your look settings, and nothing is sent to me. If you connect a cloud, the encrypted file goes to that cloud and nowhere else.
-import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.7.0';
-import { view, apply, newData, DATA_VERSION } from './model.js?v=0.7.0';
-import { migrate } from './migrate.js?v=0.7.0';
-import { mergeCalendar } from './calendar.js?v=0.7.0';
-import { calendarRpc } from './calendar-rpc.js?v=0.7.0';
-import { nextcloud, dropboxStart, dropboxFinish } from './cloud.js?v=0.7.0';
+import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.8.0';
+import { view, apply, newData, DATA_VERSION } from './model.js?v=0.8.0';
+import { migrate } from './migrate.js?v=0.8.0';
+import { mergeCalendar } from './calendar.js?v=0.8.0';
+import { calendarRpc } from './calendar-rpc.js?v=0.8.0';
+import { nextcloud, dropboxStart, dropboxFinish } from './cloud.js?v=0.8.0';
+import { insight } from './insight.js?v=0.8.0';
 
 const h = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -50,6 +51,8 @@ const methods = {
   dispatch: ({ action }) => { S.data = apply(def, S.data, action); S.dirty = true; calAuto(); return fullView(); },
   // the calendar: the same answers as on the computer (calendar-rpc.js). No reminders here: a web page cannot run in the background, and there is no server to push to it.
   ...calendarRpc({ def, get: () => S.data, put: (n) => { S.data = n; S.dirty = true; calAuto(); }, canEdit: () => {}, canShare: () => {}, remind: () => false, view: () => fullView() }),
+  // Insight: the same worked-through answers as on the computer (insight.js), computed in this page from the data in this page's memory.
+  'insight.get': () => { const n = Date.now(); return insight(view(def, S.data, n), n); },
   'passphrase.state': () => ({ set: false, enabled: false }),
   'license.check': () => ({ status: 'ok' }),
   'update.check': () => ({ status: 'offline' }),
@@ -60,6 +63,8 @@ window.api = {
   copyText: async (t) => { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } },
   printPdf: async () => window.print(), print: async () => window.print(),
   openExternal: async (u) => window.open(u, '_blank', 'noopener'), openLink: async (u) => window.open(u, '_blank', 'noopener'),
+  // a message prepared on the People screen: opens your own mail or phone program (only mailto: and tel: are accepted)
+  openContact: async (u) => { if (/^mailto:[^\s<>]{3,2000}$/i.test(u) || /^tel:\+?[0-9]{5,20}$/.test(u)) location.href = u; },
   system: null,
 };
 
@@ -237,7 +242,7 @@ function unlockScreen(m, err) {
 async function startApp() {
   if (S.started) return; S.started = true;
   $app.replaceChildren(h('p', { class: 'boot' }, 'Opening…'));
-  await import('./app.js?v=0.7.0');
+  await import('./app.js?v=0.8.0');
 }
 
 // ------------------------------------------------------------ start

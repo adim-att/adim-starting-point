@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Write to **license@adim.cc** with "Security" in the subject. Please include what you found, how to reproduce it, and which version of the program or server it affects. Please do not include other people's personal data.
+Write to **CONTACT_EMAIL_NOT_SET** with "Security" in the subject. Please include what you found, how to reproduce it, and which version of the program or server it affects. Please do not include other people's personal data.
 
 - We aim to acknowledge your report within **5 working days** and tell you what we found.
 - Please give us a reasonable time to fix the problem before you publish it. We will tell you when it is fixed and credit you if you wish.

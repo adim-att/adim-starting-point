@@ -5,7 +5,10 @@ import { cleanEvent, calOf, emptyCalendar, mergeCalendar, dayNum, dayStr, minOf,
 export const MARKERS = ['veryHigh', 'high', 'ongoing', 'today'];
 export const STATES = ['open', 'partly', 'done', 'failed'];   // failed: tried, and it cannot be done. It leaves the Board and the Today list, and never counts as finished.
 const closed = (t) => t.state === 'done' || t.state === 'failed';
-export const DATA_VERSION = 2;   // 2: the calendar (data.calendar)
+export const DATA_VERSION = 3;   // 2: the calendar (data.calendar). 3: purpose and circles, the people list, the giving floors (data.people, data.profile, settings.give)
+export const PURPOSES = ['me', 'others', 'both'];            // who a to-do is for
+export const CIRCLES = ['family', 'near', 'online'];         // family and relatives, people near you (neighbours, friends, colleagues), people you reach online
+export const MAX_PEOPLE = 500, MAX_TAGS = 20, MAX_TAG = 40;
 export const DUE_KINDS = ['before', 'by', 'on'];
 export const MAX_TEXT = 8000, MAX_NOTES = 20000, MAX_PINNED = 5; // long enough to paste a script or a list of commands
 const uid = () => Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
@@ -44,13 +47,34 @@ export function dueInfo(due, now = Date.now()) {
   return { kind: due.kind, date: due.date, days, status };
 }
 
+/** A list of short labels (what someone needs or can give). Takes an array or text separated by commas or lines. Lower case, no repeats, at most MAX_TAGS. */
+export function cleanTags(v) {
+  const raw = Array.isArray(v) ? v : String(v ?? '').split(/[,;\n]/);
+  const out = [];
+  for (const x of raw) { const t = String(x ?? '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, MAX_TAG); if (t && !out.includes(t)) out.push(t); if (out.length >= MAX_TAGS) break; }
+  return out;
+}
+const fullDay = (d) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(d ?? '')); return m && cleanDate(d) ? String(d) : null; };
+const localIso = (t) => { const d = new Date(t), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
+/** One person from the user's own list. Only what is needed: a name, a circle, what they need and can give, how to reach them, a note. */
+export function cleanPerson(raw, now, old = null) {
+  const r = raw ?? {};
+  const name = str(r.name, 80).replace(/\s+/g, ' ').trim(); if (!name) throw new Error('empty');
+  if (r.circle != null && !CIRCLES.includes(r.circle)) throw new Error('bad_circle');
+  let every = r.every === '' || r.every == null ? null : Math.round(+r.every);
+  if (every !== null && !(every >= 1 && every <= 365)) throw new Error('bad_rhythm');
+  const last = r.last ? fullDay(r.last) : null; if (r.last && !last) throw new Error('bad_date');
+  return { id: old?.id ?? uid(), name, circle: r.circle ?? old?.circle ?? 'near', needs: cleanTags(r.needs ?? old?.needs), offers: cleanTags(r.offers ?? old?.offers),
+    reach: str(r.reach ?? old?.reach, 200).trim(), note: str(r.note ?? old?.note, 2000), last, every, created: old?.created ?? now };
+}
+
 export function newData(def, now = Date.now()) {
   const ratings = {};
   for (const c of def.columns) ratings[c.id] = { status: 50, prospect: 50 };
   return {
     dataVersion: DATA_VERSION, structureVersion: def.structureVersion, created: now,
-    ratings, todos: [], principles: [], notes: [], log: [], calendar: emptyCalendar(),
-    settings: { overrides: { weights: {}, dependencies: {}, markers: {}, warningBelow: null }, day: { date: isoDay(now), careerShare: null, resolved: false } },
+    ratings, todos: [], principles: [], notes: [], log: [], calendar: emptyCalendar(), people: [], profile: { offers: [], needs: [] },
+    settings: { overrides: { weights: {}, dependencies: {}, markers: {}, warningBelow: null }, day: { date: isoDay(now), careerShare: null, resolved: false }, give: { floors: {} }, syncPeople: false },
   };
 }
 
@@ -104,7 +128,8 @@ export function view(def, data, now = Date.now()) {
     const linkedNotes = ['veryHigh', 'high', 'today'].includes(marker)
       ? data.notes.filter((n) => (n.todoId && n.todoId === t.id) || (n.columnId && n.columnId === t.column)) : [];
     const kids = data.todos.filter((x) => x.parent === t.id);
-    return { ...t, due: t.due ?? null, dueInfo: closed(t) ? null : dueInfo(t.due, now), marker, manualMarker: t.marker ?? null, suggested, blocked, pinned, conflicts, linkedNotes,
+    const forOthers = t.pillar === 'goals';   // "for others" exists only in Goals: Abilities and Principles are strictly for yourself
+    return { ...t, purpose: forOthers ? t.purpose ?? 'me' : 'me', circle: forOthers ? t.circle ?? null : null, personId: forOthers ? t.personId ?? null : null, due: t.due ?? null, dueInfo: closed(t) ? null : dueInfo(t.due, now), marker, manualMarker: t.marker ?? null, suggested, blocked, pinned, conflicts, linkedNotes,
       depth: depthOf(data.todos, t), childCount: kids.length, childrenDone: kids.filter((k) => k.state === 'done').length };
   });
   return { def: d, data, computed: r, careerShare: share, todos, day: data.settings.day, now, columnOrder: columnOrder(d, data) };
@@ -123,6 +148,9 @@ export function apply(def, data0, action, now = Date.now()) {
   const data = structuredClone(data0);
   if (!data.calendar || !Array.isArray(data.calendar.events)) data.calendar = emptyCalendar();
   if (!Array.isArray(data.calendar.deleted)) data.calendar.deleted = [];
+  if (!Array.isArray(data.people)) data.people = [];                                                   // data from a version before the people list
+  if (!data.profile || typeof data.profile !== 'object') data.profile = { offers: [], needs: [] };
+  for (const t of data.todos) if (t.pillar !== 'goals' && (t.purpose && t.purpose !== 'me' || t.circle || t.personId)) { t.purpose = 'me'; t.circle = null; t.personId = null; }   // "for others" belongs in Goals only
   const colIds = new Set(def.columns.map((c) => c.id));
   const pillars = new Set(def.pillars.map((p) => p.id));
   const a = action;
@@ -143,8 +171,15 @@ export function apply(def, data0, action, now = Date.now()) {
       const text = str(a.text, MAX_TEXT).trim(); if (!text) throw new Error('empty');
       if (a.marker && !MARKERS.includes(a.marker)) throw new Error('bad_marker');
       const due = cleanDue(a.due);
+      if (a.purpose && a.purpose !== 'me' && pillar !== 'goals') throw new Error('goals_only');
+      const purpose = pillar !== 'goals' ? 'me' : a.purpose == null ? (parent?.purpose ?? 'me') : a.purpose;                       // a sub-item is for the same people as the item above it, unless you say otherwise
+      if (!PURPOSES.includes(purpose)) throw new Error('bad_purpose');
+      const who = purpose === 'me' ? null : (a.personId ? find(data.people, a.personId) : a.personId === undefined && parent?.personId ? find(data.people, parent.personId) : null);
+      if (purpose !== 'me' && a.personId && !who) throw new Error('not_found');
+      if (a.circle != null && !CIRCLES.includes(a.circle)) throw new Error('bad_circle');
+      const circle = purpose === 'me' ? null : (who?.circle ?? a.circle ?? (a.circle === undefined ? parent?.circle : null) ?? null);
       data.todos.push({ id: uid(), parent: parent?.id ?? null, pillar, column: pillar === 'abilities' ? (column ?? null) : null, text, marker: a.marker ?? null,
-        state: 'open', notes: str(a.notes, MAX_NOTES), fit: {}, impact: null, blockedBy: null, unattainable: false, due, created: now, done: null });
+        state: 'open', notes: str(a.notes, MAX_NOTES), fit: {}, impact: null, blockedBy: null, unattainable: false, due, created: now, done: null, purpose, circle, personId: who?.id ?? null });
       return data;
     }
     case 'indentTodo': {
@@ -173,6 +208,13 @@ export function apply(def, data0, action, now = Date.now()) {
       const ia = data.todos.findIndex((x) => x.id === t.id), ib = data.todos.findIndex((x) => x.id === o.id);
       [data.todos[ia], data.todos[ib]] = [data.todos[ib], data.todos[ia]]; return data;
     }
+    case 'placeTodo': {   // drag and drop: put a to-do just above or just below another one in the same list
+      const t = find(data.todos, a.id), o = find(data.todos, a.target); if (!t || !o) throw new Error('not_found');
+      if (t.id === o.id) return data;
+      if (t.parent !== o.parent || t.pillar !== o.pillar || t.column !== o.column) throw new Error('bad_target');
+      data.todos.splice(data.todos.indexOf(t), 1);
+      const j = data.todos.indexOf(o); data.todos.splice(a.after ? j + 1 : j, 0, t); return data;
+    }
     case 'updateTodo': {
       const t = find(data.todos, a.id); if (!t) throw new Error('not_found');
       const p = a.patch ?? {};
@@ -188,10 +230,19 @@ export function apply(def, data0, action, now = Date.now()) {
         const col = np === 'abilities' ? nc : null;
         if (np !== t.pillar || col !== t.column) {
           t.parent = null;
-          for (const x of [t, ...subtree(data.todos, t.id).map((i) => find(data.todos, i))]) { x.pillar = np; x.column = col; if (np !== 'goals') x.unattainable = false; }
+          for (const x of [t, ...subtree(data.todos, t.id).map((i) => find(data.todos, i))]) { x.pillar = np; x.column = col; if (np !== 'goals') { x.unattainable = false; x.purpose = 'me'; x.circle = null; x.personId = null; } }
         }
       }
       if ('blockedBy' in p) t.blockedBy = p.blockedBy && p.blockedBy !== t.id && find(data.todos, p.blockedBy) ? p.blockedBy : null;
+      if ('purpose' in p) { if (!PURPOSES.includes(p.purpose)) throw new Error('bad_purpose'); if (p.purpose !== 'me' && t.pillar !== 'goals') throw new Error('goals_only'); t.purpose = p.purpose; if (p.purpose === 'me') { t.circle = null; t.personId = null; } }
+      if ('personId' in p && (t.purpose ?? 'me') !== 'me') {
+        const who = p.personId ? find(data.people, p.personId) : null; if (p.personId && !who) throw new Error('not_found');
+        t.personId = who?.id ?? null; if (who) t.circle = who.circle;                                   // a linked person decides the circle
+      }
+      if ('circle' in p && (t.purpose ?? 'me') !== 'me' && !t.personId) {
+        if (p.circle && !CIRCLES.includes(p.circle)) throw new Error('bad_circle');
+        t.circle = p.circle || null;
+      }
       if ('impact' in p) {
         const i = p.impact;
         t.impact = i && colIds.has(i.column) && +i.points ? { column: i.column, field: ['status', 'prospect', 'both'].includes(i.field) ? i.field : 'status', points: clamp(i.points, -100, 100) } : null;
@@ -348,6 +399,52 @@ export function apply(def, data0, action, now = Date.now()) {
     }
     case 'clearCalendar': { for (const e of data.calendar.events) data.calendar.deleted.push({ id: e.id, ts: now }); data.calendar.events = []; return data; }
     case 'mergeCalendar': { const m = mergeCalendar(data.calendar, a.remote ?? {}, now); data.calendar.events = m.events; data.calendar.deleted = m.deleted; return data; }
+
+    // ----- people (kept only in your own data file; see transparency page) and who a to-do is for
+    case 'addPerson': {
+      if (data.people.length >= MAX_PEOPLE) throw new Error('too_many_people');
+      data.people.push(cleanPerson(a.person, now)); return data;
+    }
+    case 'addPeople': {                                          // several at once (an imported contacts file). The same name with the same way to reach them is skipped.
+      const key = (p) => (p.name + '|' + p.reach).toLowerCase(), have = new Set(data.people.map(key));
+      for (const raw of Array.isArray(a.people) ? a.people : []) {
+        if (data.people.length >= MAX_PEOPLE) break;
+        let p; try { p = cleanPerson(raw, now); } catch { continue; }
+        if (have.has(key(p))) continue; have.add(key(p)); data.people.push(p);
+      }
+      return data;
+    }
+    case 'updatePerson': {
+      const i = data.people.findIndex((x) => x.id === a.id); if (i < 0) throw new Error('not_found');
+      const p = cleanPerson({ ...data.people[i], ...(a.patch ?? {}) }, now, data.people[i]); data.people[i] = p;
+      for (const t of data.todos) if (t.personId === p.id) t.circle = p.circle;
+      return data;
+    }
+    case 'deletePerson': {
+      if (!find(data.people, a.id)) throw new Error('not_found');
+      data.people = data.people.filter((x) => x.id !== a.id);
+      for (const t of data.todos) if (t.personId === a.id) t.personId = null;                          // the to-do stays, with its circle
+      return data;
+    }
+    case 'markContacted': {
+      const p = find(data.people, a.id); if (!p) throw new Error('not_found');
+      const day = a.date ? fullDay(a.date) : localIso(now); if (!day) throw new Error('bad_date');
+      p.last = day; return data;
+    }
+    case 'setProfile': {                                         // what you can give and what you need yourself, as short labels
+      if ('offers' in a) data.profile.offers = cleanTags(a.offers);
+      if ('needs' in a) data.profile.needs = cleanTags(a.needs);
+      return data;
+    }
+    case 'setGive': {                                            // your own floors for giving advice (null = the formula's default), and whether the people list goes into the phone file
+      if (!data.settings.give) data.settings.give = { floors: {} };
+      for (const [id, v] of Object.entries(a.floors ?? {})) {
+        if (!colIds.has(id)) throw new Error('bad_column');
+        if (v === null || v === '') delete data.settings.give.floors[id]; else data.settings.give.floors[id] = clamp(v);
+      }
+      if ('syncPeople' in a) data.settings.syncPeople = !!a.syncPeople;
+      return data;
+    }
     default: throw new Error('unknown_action');
   }
 }
