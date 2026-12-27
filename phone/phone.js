@@ -2,14 +2,14 @@
 // It opens your encrypted sync file, then runs the same screens as the desktop app (ui/app.js and ui/style.css, copied here unchanged),
 // with a small service in this file in place of the desktop one. Your data and the sync passphrase stay in this page's memory:
 // nothing is stored in the browser except your look settings, and nothing is sent to me. If you connect a cloud, the encrypted file goes to that cloud and nowhere else.
-import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.9.0';
-import { view, apply, newData, DATA_VERSION } from './model.js?v=0.9.0';
-import { migrate } from './migrate.js?v=0.9.0';
-import { mergeCalendar } from './calendar.js?v=0.9.0';
-import { calendarRpc } from './calendar-rpc.js?v=0.9.0';
-import { nextcloud, dropboxStart, dropboxFinish } from './cloud.js?v=0.9.0';
-import { insight } from './insight.js?v=0.9.0';
-import { T, TN, N, setLanguage, chosenLanguage, localeTag, LANGS } from './i18n.js?v=0.9.0';
+import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.9.1';
+import { view, apply, newData, DATA_VERSION } from './model.js?v=0.9.1';
+import { migrate } from './migrate.js?v=0.9.1';
+import { mergeCalendar } from './calendar.js?v=0.9.1';
+import { calendarRpc } from './calendar-rpc.js?v=0.9.1';
+import { nextcloud, dropboxStart, dropboxFinish } from './cloud.js?v=0.9.1';
+import { insight } from './insight.js?v=0.9.1';
+import { T, TN, N, setLanguage, chosenLanguage, localeTag, LANGS } from './i18n.js?v=0.9.1';
 
 const h = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -71,13 +71,18 @@ window.api = {
 
 // ------------------------------------------------------------ check in
 function lockAndForget() { S.dirty = false; location.href = '/phone/'; }
+/** The Exit button in the menu (0.9.1). In calendar-only mode with a cloud connected the calendar is synced first, so nothing made here is lost; otherwise you are asked before changes are dropped. */
+async function exitPage() {
+  if (S.calOnly && S.conn) { for (let i = 0; i < 40 && calBusy; i++) await new Promise((r) => setTimeout(r, 250)); if (S.dirty) await calSync(false); }
+  if (!S.dirty || confirm(T("You have changes that are not checked in. Forget everything on this page anyway?"))) lockAndForget();
+}
 async function checkIn() {
   let f; try { f = await sealSync(S.data, S.pass, { mode: 'home', rev: S.state.rev + 1, writer: 'phone', holder: S.state.holder ?? null }); } catch (e) { toast(say(e)); return; }
   const text = JSON.stringify(f), name = syncFileName(f.state.rev), file = new File([text], name, { type: 'application/json' });
   const done = (d) => { S.state = { ...S.state, rev: f.state.rev, mode: 'home', writer: 'phone' }; S.dirty = false; d.close(); window.__aspRender?.(); };
   const d = h('dialog', {}); document.body.append(d); d.addEventListener('close', () => d.remove());
   const finish = h('button', { class: 'b', onclick: lockAndForget }, T("Finish and forget everything on this page"));
-  const keep = h('button', { class: 'b ghost', onclick: () => d.close() }, T("Keep editing"));
+  const keep = h('button', { class: 'b ghost', onclick: (ev) => ev.currentTarget.closest('dialog')?.close() }, T("Keep editing"));   // 0.9.1: it used to close the first window only, so in the "Checked in" window it did nothing
   if (S.conn) {
     d.append(h('h3', { class: 'first' }, T("Check in")), h('p', {}, T("Saving your changes to {name}…", { name: S.conn.name })));
     d.showModal();
@@ -99,7 +104,7 @@ async function checkIn() {
   d.showModal();
 }
 window.ASP_PHONE = {
-  dirty: () => S.dirty, checkIn: () => (S.calOnly ? calSync(true) : checkIn()), calOnly: () => S.calOnly,
+  dirty: () => S.dirty, checkIn: () => (S.calOnly ? calSync(true) : checkIn()), calOnly: () => S.calOnly, exit: () => exitPage(),
   settingsExtra: () => [h('h3', {}, T("This phone page")), h('div', { class: 'card' },
     h('p', {}, T("Version {version}. ", { version: CFG.version || '?' }) + (S.calOnly ? T("Only your calendar is open here: it is merged with the calendar on your computer, and the newest edit of each event wins. ") : '') + T("Your data is held in this page only, and is gone when you close it. Your look settings stay on this phone.")),
     h('div', { class: 'row' }, h('button', { class: 'b', onclick: () => window.ASP_PHONE.checkIn() }, S.calOnly ? (S.dirty ? T("Sync the calendar (save my changes)") : T("Sync the calendar")) : S.dirty ? T("Check in (save my changes)") : T("Check in")), h('button', { class: 'b ghost', onclick: () => { if (!S.dirty || confirm(T("You have changes that are not checked in. Forget everything on this page anyway?"))) lockAndForget(); } }, T("Lock and forget"))),
@@ -246,7 +251,7 @@ function unlockScreen(m, err) {
 async function startApp() {
   if (S.started) return; S.started = true;
   $app.replaceChildren(h('p', { class: 'boot' }, T("Opening…")));
-  await import("./app.js?v=0.9.0");
+  await import("./app.js?v=0.9.1");
 }
 
 // ------------------------------------------------------------ start
