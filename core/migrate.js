@@ -3,6 +3,8 @@
 // 1 -> 2: the calendar. Adds data.calendar (not asked yet, no events). Nothing is removed or changed.
 // 2 -> 3: who a to-do is for, the people list and the giving floors. Adds data.people (empty), data.profile (empty), settings.give and settings.syncPeople (off).
 //         Every to-do gets purpose 'me', no circle and no person, which is what it always was. Nothing is removed or changed.
+// 3 -> 4: a to-do can also help other Abilities columns, and the log records more than rating changes. Every to-do gets also: [] (it helps only its own column, which is what it always did).
+//         The log keeps what it had. Nothing is removed or changed.
 export const MIGRATIONS = [
   { from: 1, to: 2, run: (d) => ({ ...d, calendar: d.calendar && Array.isArray(d.calendar.events) ? d.calendar : { enabled: null, events: [], deleted: [] } }) },
   { from: 2, to: 3, run: (d) => ({
@@ -12,6 +14,7 @@ export const MIGRATIONS = [
     todos: (d.todos ?? []).map((t) => ({ purpose: 'me', circle: null, personId: null, ...t })),
     settings: { ...(d.settings ?? {}), give: d.settings?.give ?? { floors: {} }, syncPeople: d.settings?.syncPeople ?? false },
   }) },
+  { from: 3, to: 4, run: (d) => ({ ...d, log: Array.isArray(d.log) ? d.log : [], todos: (d.todos ?? []).map((t) => ({ also: [], ...t })) }) },
 ];
 
 export function migrate(data, target, migrations = MIGRATIONS, def = null) {

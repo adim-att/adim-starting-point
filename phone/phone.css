@@ -63,3 +63,6 @@ html.phone nav button.checkin{font-weight:600}
   html.phone .fmtbar .tb{min-width:40px;height:40px;font-size:16px}
   html.phone .fmtbar .mini{flex:1 1 100%;margin:2px 0 0;line-height:1.5;overflow-wrap:anywhere}
 }
+
+.openpage .steps{margin:8px 0 0;padding-inline-start:22px}.openpage .steps li{margin:4px 0}
+.installnote{border:1px solid var(--accent,#1b6652)}

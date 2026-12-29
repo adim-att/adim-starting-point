@@ -64,7 +64,8 @@ function todoLine(def, t, withNotes) {
   const col = def.columns.find((c) => c.id === t.column)?.name;
   const where = t.pillar === 'goals' ? 'Goals' : col ? col : 'Abilities';
   const mk = t.marker ? MARK[t.marker] + (t.manualMarker ? '' : ' (suggested)') : '';
-  const bits = [mk, dueWord(t.dueInfo), where, t.blocked ? 'blocked' : '', t.unattainable ? 'currently unattainable' : '', t.state === 'partly' ? 'partly done' : '', t.conflicts ? 'conflicts with a principle' : ''].filter(Boolean);
+  const alsoNames = (t.also ?? []).map((id) => def.columns.find((c) => c.id === id)?.name).filter(Boolean);
+  const bits = [mk, dueWord(t.dueInfo), where, alsoNames.length ? 'also helps ' + alsoNames.join(', ') : '', t.blocked ? 'blocked' : '', t.unattainable ? 'currently unattainable' : '', t.state === 'partly' ? 'partly done' : '', t.conflicts ? 'conflicts with a principle' : ''].filter(Boolean);
   return { id: t.id, text: clip(t.text, 300), state: t.state, info: bits.join('; '), notes: withNotes && t.notes ? clip(t.notes, 500) : undefined, parent: t.parent ?? undefined };
 }
 
@@ -268,7 +269,7 @@ export function inverseOf(before, after, action) {
     case 'updateTodo': {
       const t0 = by(before.todos, action.id); if (!t0) return null; const patch = {};
       for (const k of Object.keys(action.patch)) if (['text', 'notes'].includes(k)) patch[k] = t0[k] ?? ''; else if (['due', 'marker'].includes(k)) patch[k] = t0[k] ?? null;
-      if ('column' in action.patch || 'pillar' in action.patch) { patch.pillar = t0.pillar; patch.column = t0.column ?? null; }
+      if ('column' in action.patch || 'pillar' in action.patch) { patch.pillar = t0.pillar; patch.column = t0.column ?? null; patch.also = t0.also ?? []; }
       return [{ type: 'updateTodo', id: action.id, patch }];
     }
     case 'setState': { const t0 = by(before.todos, action.id); if (!t0 || (action.state === 'done' && t0.impact)) return null; return [{ type: 'setState', id: action.id, state: t0.state }, ...(t0.marker ? [{ type: 'updateTodo', id: action.id, patch: { marker: t0.marker } }] : [])]; }

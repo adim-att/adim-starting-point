@@ -5,11 +5,12 @@ import { cleanEvent, calOf, emptyCalendar, mergeCalendar, dayNum, dayStr, minOf,
 export const MARKERS = ['veryHigh', 'high', 'ongoing', 'today'];
 export const STATES = ['open', 'partly', 'done', 'failed'];   // failed: tried, and it cannot be done. It leaves the Board and the Today list, and never counts as finished.
 const closed = (t) => t.state === 'done' || t.state === 'failed';
-export const DATA_VERSION = 3;   // 2: the calendar (data.calendar). 3: purpose and circles, the people list, the giving floors (data.people, data.profile, settings.give)
+export const DATA_VERSION = 4;   // 2: the calendar (data.calendar). 3: purpose and circles, the people list, the giving floors (data.people, data.profile, settings.give). 4: "also helps" columns on a to-do (todo.also) and the activity log (data.log has more kinds)
 export const PURPOSES = ['me', 'others', 'both'];            // who a to-do is for
 export const CIRCLES = ['family', 'near', 'online'];         // family and relatives, people near you (neighbours, friends, colleagues), people you reach online
 export const MAX_PEOPLE = 500, MAX_TAGS = 20, MAX_TAG = 40;
 export const DUE_KINDS = ['before', 'by', 'on'];
+export const MAX_ALSO = 6, MAX_LOG = 1000;   // other columns one to-do may also help; entries kept in the log
 export const MAX_TEXT = 8000, MAX_NOTES = 20000, MAX_PINNED = 5; // long enough to paste a script or a list of commands
 const uid = () => Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
 const clamp = (n, lo = 0, hi = 100) => Math.min(hi, Math.max(lo, Number.isFinite(+n) ? +n : lo));
@@ -120,17 +121,20 @@ export function view(def, data, now = Date.now()) {
   const r = compute(d, data.ratings, { careerShare: share });
   const doneIds = new Set(data.todos.filter((t) => t.state === 'done').map((t) => t.id));
   const todos = data.todos.map((t) => {
-    const suggested = t.column ? r.markers[t.column] : null;
+    const also = t.parent ? [] : (t.also ?? []).filter((c) => c !== t.column && r.markers[c] !== undefined);
+    const mrank = (m) => (m === 'veryHigh' ? 2 : m === 'high' ? 1 : 0);
+    // a to-do that also helps another column gets the more urgent of the markers its columns suggest
+    const suggested = [t.column, ...also].filter(Boolean).map((c) => r.markers[c]).sort((a, b) => mrank(b) - mrank(a))[0] ?? null;
     const blocked = !!t.blockedBy && !doneIds.has(t.blockedBy) && data.todos.some((x) => x.id === t.blockedBy);
     const marker = t.marker ?? suggested;
-    const pinned = r.warning.active && t.column === d.warning.column && !closed(t);
+    const pinned = r.warning.active && (t.column === d.warning.column || also.includes(d.warning.column)) && !closed(t);
     const conflicts = Object.values(t.fit ?? {}).includes('conflicts');
     const linkedNotes = ['veryHigh', 'high', 'today'].includes(marker)
       ? data.notes.filter((n) => (n.todoId && n.todoId === t.id) || (n.columnId && n.columnId === t.column)) : [];
     const kids = data.todos.filter((x) => x.parent === t.id);
     const forOthers = t.pillar === 'goals';   // "for others" exists only in Goals: Abilities and Principles are strictly for yourself
     return { ...t, purpose: forOthers ? t.purpose ?? 'me' : 'me', circle: forOthers ? t.circle ?? null : null, personId: forOthers ? t.personId ?? null : null, due: t.due ?? null, dueInfo: closed(t) ? null : dueInfo(t.due, now), marker, manualMarker: t.marker ?? null, suggested, blocked, pinned, conflicts, linkedNotes,
-      depth: depthOf(data.todos, t), childCount: kids.length, childrenDone: kids.filter((k) => k.state === 'done').length };
+      also, depth: depthOf(data.todos, t), childCount: kids.length, childrenDone: kids.filter((k) => k.state === 'done').length };
   });
   return { def: d, data, computed: r, careerShare: share, todos, day: data.settings.day, now, columnOrder: columnOrder(d, data) };
 }
@@ -141,7 +145,20 @@ const depthOf = (todos, t) => { let d = 0, c = t; while (c?.parent && d < 20) { 
 const childrenOf = (todos, id) => todos.filter((x) => x.parent === id);
 const subtree = (todos, id) => { const out = [], walk = (i) => { for (const c of childrenOf(todos, i)) { out.push(c.id); walk(c.id); } }; walk(id); return out; };
 const height = (todos, id) => { const k = childrenOf(todos, id); return k.length ? 1 + Math.max(...k.map((c) => height(todos, c.id))) : 0; };
-const logAdd = (data, entry, now) => data.log.unshift({ id: uid(), ts: now, undone: false, ...entry });
+const logAdd = (data, entry, now) => {
+  data.log.unshift({ id: uid(), ts: now, undone: false, ...entry });
+  // Keep the log a sensible size: drop the oldest plain activity first, a rating change that can still be undone last.
+  while (data.log.length > MAX_LOG) { let i = data.log.length - 1; while (i > 0 && data.log[i].kind === 'impact' && !data.log[i].undone) i--; data.log.splice(i, 1); }
+};
+const clip = (s, n = 160) => { const x = String(s ?? '').replace(/\s+/g, ' ').trim(); return x.length > n ? x.slice(0, n - 1) + '…' : x; };
+/** The other columns a to-do also helps: only Abilities columns, no repeats, never the main column, and only on a top-level Abilities to-do. */
+export function cleanAlso(list, colIds, t) {
+  if (!t || t.pillar !== 'abilities' || t.parent || !t.column) return [];
+  const out = [];
+  for (const id of Array.isArray(list) ? list : []) if (colIds.has(id) && id !== t.column && !out.includes(id)) out.push(id);
+  return out.slice(0, MAX_ALSO);
+}
+const note = (data, kind, t, now, extra = {}) => logAdd(data, { kind, todoId: t.id, text: clip(t.text), pillar: t.pillar, column: t.column ?? null, ...extra }, now);
 
 /** Apply one action. Returns the new data. Throws Error(code) for bad input. */
 export function apply(def, data0, action, now = Date.now()) {
@@ -158,7 +175,13 @@ export function apply(def, data0, action, now = Date.now()) {
     case 'setRating': {
       if (!colIds.has(a.column)) throw new Error('bad_column');
       const r = data.ratings[a.column];
-      for (const f of ['status', 'prospect']) if (a[f] != null) r[f] = clamp(a[f]);
+      const before = {}, after = {};
+      for (const f of ['status', 'prospect']) if (a[f] != null) { before[f] = r[f]; r[f] = clamp(a[f]); after[f] = r[f]; }
+      if (Object.keys(before).some((f) => before[f] !== after[f])) {
+        const last = data.log[0];
+        if (last && last.kind === 'rating' && last.column === a.column && now - last.ts < 10 * 60 * 1000) { for (const f of Object.keys(before)) { if (!(f in last.before)) last.before[f] = before[f]; last.after[f] = after[f]; } last.ts = now; }   // several nudges in a row are one line
+        else logAdd(data, { kind: 'rating', column: a.column, before, after }, now);
+      }
       return data;
     }
     case 'addTodo': {
@@ -179,7 +202,10 @@ export function apply(def, data0, action, now = Date.now()) {
       if (a.circle != null && !CIRCLES.includes(a.circle)) throw new Error('bad_circle');
       const circle = purpose === 'me' ? null : (who?.circle ?? a.circle ?? (a.circle === undefined ? parent?.circle : null) ?? null);
       data.todos.push({ id: uid(), parent: parent?.id ?? null, pillar, column: pillar === 'abilities' ? (column ?? null) : null, text, marker: a.marker ?? null,
-        state: 'open', notes: str(a.notes, MAX_NOTES), fit: {}, impact: null, blockedBy: null, unattainable: false, due, created: now, done: null, purpose, circle, personId: who?.id ?? null });
+        state: 'open', notes: str(a.notes, MAX_NOTES), fit: {}, impact: null, blockedBy: null, unattainable: false, due, created: now, done: null, purpose, circle, personId: who?.id ?? null, also: [] });
+      const made = data.todos[data.todos.length - 1];
+      if ('also' in a) made.also = cleanAlso(a.also, colIds, made);
+      note(data, 'added', made, now);
       return data;
     }
     case 'indentTodo': {
@@ -190,7 +216,7 @@ export function apply(def, data0, action, now = Date.now()) {
       if (!prev) { const i = sibs.findIndex((x) => x.id === t.id); prev = sibs.slice(0, Math.max(i, 0)).reverse().find((x) => !closed(x)) ?? null; }
       if (!prev) throw new Error('no_previous');
       if (depthOf(data.todos, prev) + 1 + height(data.todos, t.id) > MAX_DEPTH) throw new Error('too_deep');
-      data.todos = data.todos.filter((x) => x.id !== t.id); t.parent = prev.id; data.todos.push(t); return data;
+      data.todos = data.todos.filter((x) => x.id !== t.id); t.parent = prev.id; t.also = []; data.todos.push(t); return data;   // a sub-item has no other columns of its own
     }
     case 'outdentTodo': {
       const t = find(data.todos, a.id); if (!t) throw new Error('not_found');
@@ -229,10 +255,13 @@ export function apply(def, data0, action, now = Date.now()) {
         if (!pillars.has(np)) throw new Error('bad_pillar'); if (nc && !colIds.has(nc)) throw new Error('bad_column');
         const col = np === 'abilities' ? nc : null;
         if (np !== t.pillar || col !== t.column) {
+          const from = t.column ?? null;
           t.parent = null;
           for (const x of [t, ...subtree(data.todos, t.id).map((i) => find(data.todos, i))]) { x.pillar = np; x.column = col; if (np !== 'goals') { x.unattainable = false; x.purpose = 'me'; x.circle = null; x.personId = null; } }
+          if (col !== from || np !== 'abilities') note(data, 'moved', t, now, { from });
         }
       }
+      if ('also' in p || 'column' in p || 'pillar' in p) t.also = cleanAlso('also' in p ? p.also : t.also, colIds, t);   // never the main column; none on a sub-item or outside Abilities
       if ('blockedBy' in p) t.blockedBy = p.blockedBy && p.blockedBy !== t.id && find(data.todos, p.blockedBy) ? p.blockedBy : null;
       if ('purpose' in p) { if (!PURPOSES.includes(p.purpose)) throw new Error('bad_purpose'); if (p.purpose !== 'me' && t.pillar !== 'goals') throw new Error('goals_only'); t.purpose = p.purpose; if (p.purpose === 'me') { t.circle = null; t.personId = null; } }
       if ('personId' in p && (t.purpose ?? 'me') !== 'me') {
@@ -254,6 +283,7 @@ export function apply(def, data0, action, now = Date.now()) {
       const t = find(data.todos, a.id); if (!t) throw new Error('not_found');
       if (!STATES.includes(a.state)) throw new Error('bad_state');
       const was = t.state; t.state = a.state; t.done = a.state === 'done' ? now : null; t.failedAt = a.state === 'failed' ? now : null;
+      if (was !== a.state && (a.state === 'done' || a.state === 'failed' || (a.state === 'open' && (was === 'done' || was === 'failed')))) note(data, a.state === 'open' ? 'reopened' : a.state, t, now);
       if (a.state === 'failed' && t.marker === 'today') t.marker = null;
       if (a.state === 'done' && was !== 'done' && t.impact) {
         const r = data.ratings[t.impact.column], fields = t.impact.field === 'both' ? ['status', 'prospect'] : [t.impact.field];
@@ -267,6 +297,8 @@ export function apply(def, data0, action, now = Date.now()) {
       // Remove finished to-dos (or, with which:'failed', the ones marked as failed), but never one that still has an unfinished sub-item under it.
       const target = a.which === 'failed' ? 'failed' : 'done', keep = new Set();
       for (const t of data.todos) if (t.state !== target) for (let c = t; c && !keep.has(c.id); c = find(data.todos, c.parent)) keep.add(c.id);
+      const removed = data.todos.filter((t) => !keep.has(t.id)).length;
+      if (removed) logAdd(data, { kind: 'cleared', which: target, count: removed }, now);
       data.todos = data.todos.filter((t) => keep.has(t.id));
       for (const t of data.todos) if (t.blockedBy && !find(data.todos, t.blockedBy)) t.blockedBy = null;
       for (const n of data.notes) if (n.todoId && !find(data.todos, n.todoId)) n.todoId = null;
@@ -275,6 +307,7 @@ export function apply(def, data0, action, now = Date.now()) {
     }
     case 'deleteTodo': {
       const gone = new Set([a.id, ...subtree(data.todos, a.id)]);
+      { const t0 = find(data.todos, a.id); if (t0) note(data, 'deleted', t0, now, { count: gone.size }); }
       data.todos = data.todos.filter((t) => !gone.has(t.id));
       for (const t of data.todos) if (gone.has(t.blockedBy)) t.blockedBy = null;
       for (const n of data.notes) if (gone.has(n.todoId)) n.todoId = null;
@@ -288,6 +321,7 @@ export function apply(def, data0, action, now = Date.now()) {
       const t = find(data.todos, e.todoId); if (t) { t.state = 'open'; t.done = null; }
       return data;
     }
+    case 'clearLog': { data.log = []; return data; }   // the activity list only; a rating change that was undone or can no longer be undone leaves with it
     case 'addPrinciple': { const text = str(a.text, 300).trim(); if (!text) throw new Error('empty'); data.principles.push({ id: uid(), text }); return data; }
     case 'updatePrinciple': { const p = find(data.principles, a.id); if (!p) throw new Error('not_found'); p.text = str(a.text, 300).trim() || p.text; return data; }
     case 'deletePrinciple':

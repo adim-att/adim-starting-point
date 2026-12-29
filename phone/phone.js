@@ -1,15 +1,15 @@
 // Phone page for Adim Starting Point (errand mode).
 // It opens your encrypted sync file, then runs the same screens as the desktop app (ui/app.js and ui/style.css, copied here unchanged),
 // with a small service in this file in place of the desktop one. Your data and the sync passphrase stay in this page's memory:
-// nothing is stored in the browser except your look settings, and nothing is sent to me. If you connect a cloud, the encrypted file goes to that cloud and nowhere else.
-import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.9.1';
-import { view, apply, newData, DATA_VERSION } from './model.js?v=0.9.1';
-import { migrate } from './migrate.js?v=0.9.1';
-import { mergeCalendar } from './calendar.js?v=0.9.1';
-import { calendarRpc } from './calendar-rpc.js?v=0.9.1';
-import { nextcloud, dropboxStart, dropboxFinish } from './cloud.js?v=0.9.1';
-import { insight } from './insight.js?v=0.9.1';
-import { T, TN, N, setLanguage, chosenLanguage, localeTag, LANGS } from './i18n.js?v=0.9.1';
+// nothing is stored in the browser except your look settings (and the small notes that you put the install offer away), and nothing is sent to me. If you connect a cloud, the encrypted file goes to that cloud and nowhere else.
+import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.10.0';
+import { view, apply, newData, DATA_VERSION } from './model.js?v=0.10.0';
+import { migrate } from './migrate.js?v=0.10.0';
+import { mergeCalendar } from './calendar.js?v=0.10.0';
+import { calendarRpc } from './calendar-rpc.js?v=0.10.0';
+import { nextcloud, dropboxStart, dropboxFinish } from './cloud.js?v=0.10.0';
+import { insight } from './insight.js?v=0.10.0';
+import { T, TN, N, setLanguage, chosenLanguage, localeTag, LANGS } from './i18n.js?v=0.10.0';
 
 const h = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -211,6 +211,7 @@ function pickScreen(m, err, atWarn) {
   const lang = h('select', { 'aria-label': T("Language") }, [['system', T("Same as my computer")], ...LANGS].map(([v, l]) => h('option', { value: v, selected: chosenLanguage() === v }, l)));
   lang.addEventListener('change', async () => { await setLanguage(lang.value); pickScreen(); });
   const sections = [
+    installSlot('notice'),
     h('div', { class: 'row' }, h('label', {}, T("Language")), lang),
     h('h2', {}, T("Open your data")), h('p', { class: 'mini' }, T("First, on your computer, open Adim Starting Point. For the whole board go to “Phone & sync” and press “Take my data out”. For the calendar only, turn on “Calendar sync with your phone” in Settings. Wait until your sync tool has put the file on your cloud.")), msg(m, err),
     atWarn ? h('div', { class: 'row' }, h('button', { class: 'b ghost', onclick: () => { allowAt = true; pickScreen(T("OK. Type the app password and press “Connect and open” to use the name as typed."), false); } }, T("My cloud user name really contains an @: use it anyway"))) : null,
@@ -221,6 +222,7 @@ function pickScreen(m, err, atWarn) {
   ];
   if (CFG.dropboxAppKey) sections.push(h('div', { class: 'card' }, h('h3', { class: 'first' }, T("Connect Dropbox")), h('p', { class: 'mini' }, T("This page only sees its own folder inside Dropbox (Apps → the app folder), nothing else. In the desktop app, choose that same folder as the synced folder.")),
     h('div', { class: 'row' }, h('button', { class: 'b', onclick: async () => { try { sessionStorage.setItem('asp-phone-want', want.value); location.href = await dropboxStart(CFG.dropboxAppKey, location.origin + '/phone/'); } catch (e) { pickScreen(say(e), true); } } }, T("Connect Dropbox")))));
+  sections.push(installSlot('button'));
   sections.push(h('p', { class: 'mini' }, T("Your data and passphrase are used only in this page. Nothing is sent to asp.adim.cc.")));
   page(...sections);
 }
@@ -251,8 +253,48 @@ function unlockScreen(m, err) {
 async function startApp() {
   if (S.started) return; S.started = true;
   $app.replaceChildren(h('p', { class: 'boot' }, T("Opening…")));
-  await import("./app.js?v=0.9.1");
+  await import("./app.js?v=0.10.0");
 }
+
+// ------------------------------------------------------------ install this page as an app (Android and other browsers that allow it)
+// The browser decides whether it offers the install prompt; this page only keeps the offer it is given and shows a button for it.
+// If the browser gave none (or it was dismissed), the button shows the steps for the browser's own menu. Nothing here sends anything anywhere.
+let installEvt = null;
+const isInstalled = () => { try { return matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches || navigator.standalone === true; } catch { return false; } };
+const installSteps = () => h('ol', { class: 'mini steps' },
+  h('li', {}, T("Open your browser’s menu (the three dots ⋮ or the three lines ≡).")),
+  h('li', {}, T("Choose “Install app” or “Add to Home screen”.")),
+  h('li', {}, T("Confirm. The page then opens from your home screen like an app.")),
+  h('li', {}, T("Not there? Open this page in Chrome, Edge, Firefox or Samsung Internet. A browser inside a chat or social app usually cannot install pages.")));
+async function doInstall() {
+  if (!installEvt) return false;
+  const ev = installEvt; installEvt = null;
+  try { await ev.prompt(); const r = await ev.userChoice; if (r?.outcome === 'accepted') toast(T("Installing… look for “ASP phone” on your home screen or in your apps.")); } catch { /* the browser said no */ }
+  refreshInstall(); return true;
+}
+/** kind 'notice': a one-time offer at the top, which can be put away. kind 'button': always at the bottom (and in Settings) until it is installed. */
+function installSlot(kind) {
+  const slot = h('div', { class: 'installslot', 'data-kind': kind }); fillInstall(slot); return slot;
+}
+function fillInstall(slot) {
+  const kind = slot.dataset.kind, skipped = !!LS.get('asp-install-skip');
+  slot.replaceChildren();
+  if (isInstalled() || (kind === 'notice' && (skipped || !(installEvt || /Android/i.test(navigator.userAgent))))) { slot.hidden = true; return; }
+  slot.hidden = false;
+  const steps = h('div', { hidden: true }, installSteps());
+  const go = h('button', { class: 'b', onclick: async () => { if (!(await doInstall())) { steps.hidden = !steps.hidden; } } }, installEvt ? T("Install this page as an app") : T("How to install it as an app"));
+  if (kind === 'notice') slot.append(h('div', { class: 'card installnote' }, h('h3', { class: 'first' }, T("Install this page as an app?")),
+    h('p', { class: 'mini' }, T("It opens from your home screen like any app, full screen, and Share → Adim Starting Point can send your sync file straight to it. Installing does not change where your data lives: it stays in memory and is gone when you close it.")),
+    h('div', { class: 'row' }, go, h('button', { class: 'b ghost', onclick: () => { LS.set('asp-install-skip', true); refreshInstall(); } }, T("Not now"))), steps));
+  else slot.append(h('div', { class: 'card' }, h('h3', { class: 'first' }, T("Install on this phone")),
+    h('p', { class: 'mini' }, installEvt ? T("Your browser can install this page as an app. It opens from your home screen like any app, and you can send your sync file to it with Share.") : T("This page can be installed as an app, so it opens from your home screen and can receive your sync file with Share. Your browser decides how: the steps are below.")),
+    h('div', { class: 'row' }, go), steps));
+}
+function refreshInstall() { document.querySelectorAll('.installslot').forEach(fillInstall); }
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; refreshInstall(); });
+addEventListener('appinstalled', () => { installEvt = null; LS.set('asp-install-skip', false); refreshInstall(); });
+try { matchMedia('(display-mode: standalone)').addEventListener('change', refreshInstall); } catch { /* old browser */ }
+globalThis.aspInstallCard = () => installSlot('button');   // the Settings screen of the app shows the same button
 
 // ------------------------------------------------------------ start
 async function takeShared() {
