@@ -1,16 +1,16 @@
 // Phone page for Adim Starting Point (errand mode).
 // It opens your encrypted sync file, then runs the same screens as the desktop app (ui/app.js and ui/style.css, copied here unchanged),
 // with a small service in this file in place of the desktop one. Your data and the sync passphrase stay in this page's memory:
-// nothing is stored in the browser except your look settings, the small notes that you put the install offer away, and (only if you tick "Remember on this phone") your cloud login, encrypted with your sync passphrase (savedlogin.js). Nothing is sent to me. If you connect a cloud, the encrypted file goes to that cloud and nowhere else.
-import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.10.1';
-import { view, apply, newData, DATA_VERSION } from './model.js?v=0.10.1';
-import { migrate } from './migrate.js?v=0.10.1';
-import { mergeCalendar } from './calendar.js?v=0.10.1';
-import { calendarRpc } from './calendar-rpc.js?v=0.10.1';
-import { nextcloud, dropboxStart, dropboxFinish, parseNcLoginQr } from './cloud.js?v=0.10.1';
-import { savedLoginExists, saveLogin, loadLogin, forgetLogin } from './savedlogin.js?v=0.10.1';
-import { insight } from './insight.js?v=0.10.1';
-import { T, TN, N, setLanguage, chosenLanguage, localeTag, LANGS } from './i18n.js?v=0.10.1';
+// nothing is stored in the browser except your look settings, the small notes that you put the install offer away, and whether you switched off the automatic check-in, (only if you tick "Remember on this phone") your cloud login, encrypted with your sync passphrase (savedlogin.js). Nothing is sent to me. If you connect a cloud, the encrypted file goes to that cloud and nowhere else.
+import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.10.2';
+import { view, apply, newData, DATA_VERSION } from './model.js?v=0.10.2';
+import { migrate } from './migrate.js?v=0.10.2';
+import { mergeCalendar } from './calendar.js?v=0.10.2';
+import { calendarRpc } from './calendar-rpc.js?v=0.10.2';
+import { nextcloud, dropboxStart, dropboxFinish, parseNcLoginQr } from './cloud.js?v=0.10.2';
+import { savedLoginExists, saveLogin, loadLogin, forgetLogin } from './savedlogin.js?v=0.10.2';
+import { insight } from './insight.js?v=0.10.2';
+import { T, TN, N, setLanguage, chosenLanguage, localeTag, LANGS } from './i18n.js?v=0.10.2';
 
 const h = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -30,6 +30,7 @@ const ERR = {
   cloud_folder: N("The cloud could not find that folder. Check the folder name, or leave it empty for the top folder."), cloud_empty: N("No sync file was found in that folder. On the computer, press “Take my data out” first, and wait for it to sync."),
   qr_not_nextcloud: N("That QR code is not a Nextcloud login code. In Nextcloud, make an app password and press “Show QR code for mobile apps”."), qr_none: N("No QR code was found in that picture. Take the screenshot again so that the whole QR code is in it."),
   camera_denied: N("The camera was not allowed. Allow it in your browser’s settings for this page, or read the QR code from a picture instead."), qr_unsupported: N("This browser cannot read QR codes. Type the login instead."), no_saved_login: N("There is no saved login on this phone."),
+  cloud_newer: N("A newer copy of your data was saved in your cloud while you were out. Nothing was overwritten."),
   cloud_timeout: N("The cloud did not answer in time."), cloud_storage: N("Your browser does not allow this page to remember the sign-in step."),
   cloud_cors: N("Your browser was not allowed to talk to that cloud. Most often the cloud has to be told to accept requests from https://asp.adim.cc (this is called CORS). It is a one-time setting on the cloud; see the guide. You can use “Choose the file” meanwhile."),
   cloud_email: N("That looks like an email. Use your cloud user name, as shown in the app."), cloud_nocal: N("No calendar file was found in that folder. On the computer, open Settings, then Calendar, and turn on “Calendar sync with your phone” first, then wait for your sync tool."),
@@ -39,7 +40,8 @@ const say = (e) => (ERR[e?.message] ? T(ERR[e.message]) : /^cloud_http_/.test(e?
 
 let CFG = { version: '', dropboxAppKey: '' }, def = null;
 let pendingSave = null;   // the login to remember, kept here only until the sync passphrase has opened the file
-const S = { file: null, state: null, pass: '', data: null, dirty: false, src: null, conn: null, started: false, calOnly: false, rev: 0 };
+const S = { file: null, state: null, pass: '', data: null, dirty: false, src: null, conn: null, started: false, calOnly: false, rev: 0,
+  chg: 0, mine: [], fileName: null, autoBusy: false, autoAgain: false, autoPaused: false, autoFails: 0, autoToasted: false, lastAuto: 0 };
 let allowAt = false, calTimer = null, calBusy = false;
 addEventListener('beforeunload', (e) => { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
 const toast = (m) => { const t = h('div', { class: 'toast', role: 'status' }, m); document.body.append(t); setTimeout(() => t.remove(), 6000); };
@@ -53,9 +55,9 @@ const methods = {
   'app.config': () => ({ manageUrl: '', pricingUrl: '', withdrawUrl: '', docsUrl: 'https://asp.adim.cc/docs', siteUrl: 'https://asp.adim.cc', supportEmail: '' }),
   boot: () => ({ locked: false, view: fullView() }),
   view: () => fullView(),
-  dispatch: ({ action }) => { S.data = apply(def, S.data, action); S.dirty = true; calAuto(); return fullView(); },
+  dispatch: ({ action }) => { S.data = apply(def, S.data, action); touch(); return fullView(); },
   // the calendar: the same answers as on the computer (calendar-rpc.js). No reminders here: a web page cannot run in the background, and there is no server to push to it.
-  ...calendarRpc({ def, get: () => S.data, put: (n) => { S.data = n; S.dirty = true; calAuto(); }, canEdit: () => {}, canShare: () => {}, remind: () => false, view: () => fullView() }),
+  ...calendarRpc({ def, get: () => S.data, put: (n) => { S.data = n; touch(); }, canEdit: () => {}, canShare: () => {}, remind: () => false, view: () => fullView() }),
   // Insight: the same worked-through answers as on the computer (insight.js), computed in this page from the data in this page's memory.
   'insight.get': () => { const n = Date.now(); return insight(view(def, S.data, n), n); },
   'passphrase.state': () => ({ set: false, enabled: false }),
@@ -74,14 +76,87 @@ window.api = {
 };
 
 // ------------------------------------------------------------ check in
+
+// ------------------------------------------------------------ automatic check-in (0.10.2)
+// While you are out and connected to a cloud, every change is checked in by itself a few seconds later (and when you switch to another app).
+// It is the same check-in as the button: a new encrypted file with the next number, which your computer then offers to bring back. The older files THIS page made are removed, so the folder does not fill up.
+// The file your computer made when you took your data out is never touched.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let autoTimer = null;
+const autoPref = () => LS.get('asp-phone-auto') !== false;
+const autoEnabled = () => !!S.conn && !S.calOnly && !S.autoPaused && autoPref() && !!S.pass && !!S.state;
+const REV_RE = /\.r(\d+)\.json$/i;
+function touch() { S.chg++; S.dirty = true; calAuto(); autoSchedule(); }
+function autoSchedule(ms = 8000) { clearTimeout(autoTimer); if (!autoEnabled()) return; autoTimer = setTimeout(() => autoSave(), ms); }
+async function autoIdle() { clearTimeout(autoTimer); for (let i = 0; i < 120 && S.autoBusy; i++) await sleep(250); }
+/** The highest number among the sync files in the cloud folder (the calendar files are separate and ignored). */
+async function cloudMaxRev() {
+  let top = 0;
+  for (const f of await S.conn.list()) { if (isCalName(f.name) || !SYNC_NAME_RE.test(f.name)) continue; const m = REV_RE.exec(f.name); if (m) top = Math.max(top, Number(m[1])); }
+  return top;
+}
+/** Removes the older files this page made (never the computer's file, never the newest). */
+async function tidyMine(newName) {
+  const nr = Number(REV_RE.exec(newName)?.[1] ?? 0);
+  const keep = [];
+  for (const n of [...S.mine, newName]) {
+    const r = Number(REV_RE.exec(n)?.[1] ?? 0);
+    if (n === newName || r >= nr || !S.conn?.remove) { if (!keep.includes(n)) keep.push(n); continue; }
+    try { await S.conn.remove(n); } catch { /* it stays: harmless, the newest number wins */ }
+  }
+  S.mine = keep;
+}
+/** One silent check-in. Never throws. */
+async function autoSave() {
+  clearTimeout(autoTimer);
+  if (!autoEnabled() || !S.dirty) return;
+  if (S.autoBusy) { S.autoAgain = true; return; }
+  S.autoBusy = true;
+  const mark = S.chg;
+  try {
+    const snap = JSON.parse(JSON.stringify(S.data));
+    const top = await cloudMaxRev();
+    if (top > S.state.rev) throw new Error('cloud_newer');
+    const rev = S.state.rev + 1;
+    const f = await sealSync(snap, S.pass, { mode: 'home', rev, writer: 'phone', holder: S.state.holder ?? null });
+    const name = syncFileName(rev);
+    await S.conn.write(name, JSON.stringify(f));
+    S.state = { ...S.state, rev, mode: 'home', writer: 'phone', updated: f.state.updated };
+    if (S.chg === mark) S.dirty = false;
+    S.lastAuto = Date.now(); S.autoFails = 0;
+    await tidyMine(name);
+    if (!S.autoToasted) { S.autoToasted = true; toast(T("Saved to your cloud (automatic check-in). Your computer can bring it back now.")); }
+    window.__aspRender?.();
+  } catch (e) {
+    if (e?.message === 'cloud_newer' || e?.message === 'cloud_auth') {
+      S.autoPaused = true;
+      const d = h('dialog', {}, h('h3', { class: 'first' }, T("Automatic check-in is paused")), h('p', {}, e.message === 'cloud_newer' ? T("A newer copy of your data was saved in your cloud while you were out, so nothing was overwritten. Your changes are still here. Press “Check in” in Settings to save them as the newest version, or open the page again to look at the newer copy first.") : T("The cloud refused the sign-in, so nothing could be saved. Your changes are still here.")), h('div', { class: 'row' }, h('button', { class: 'b', onclick: (ev) => ev.currentTarget.closest('dialog')?.close() }, T("Close"))));
+      document.body.append(d); d.addEventListener('close', () => d.remove()); d.showModal();
+    } else {
+      S.autoFails++;
+      if (S.autoFails === 1) toast(T("Automatic check-in did not work: {error} Your changes are still here, and it will try again.", { error: say(e) }));
+      S.autoAgain = false; autoSchedule(Math.min(60000, 8000 * S.autoFails));
+    }
+  } finally {
+    S.autoBusy = false;
+    if (S.dirty && !S.autoPaused && (S.autoAgain || S.chg !== mark)) { S.autoAgain = false; autoSchedule(1500); }
+  }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && S.dirty) autoSave(); });
+addEventListener('pagehide', () => { if (S.dirty) autoSave(); });
+addEventListener('online', () => { if (S.dirty) autoSave(); });
+
 function lockAndForget() { S.dirty = false; location.href = '/phone/'; }
 /** The Exit button in the menu (0.9.1). In calendar-only mode with a cloud connected the calendar is synced first, so nothing made here is lost; otherwise you are asked before changes are dropped. */
 async function exitPage() {
   if (S.calOnly && S.conn) { for (let i = 0; i < 40 && calBusy; i++) await new Promise((r) => setTimeout(r, 250)); if (S.dirty) await calSync(false); }
+  if (S.dirty && autoEnabled()) await autoSave();   // 0.10.2: Exit checks in first, so nothing made here is lost
   if (!S.dirty || confirm(T("You have changes that are not checked in. Forget everything on this page anyway?"))) lockAndForget();
 }
 async function checkIn() {
-  let f; try { f = await sealSync(S.data, S.pass, { mode: 'home', rev: S.state.rev + 1, writer: 'phone', holder: S.state.holder ?? null }); } catch (e) { toast(say(e)); return; }
+  await autoIdle();
+  let top = S.state.rev; if (S.conn) { try { top = Math.max(top, await cloudMaxRev()); } catch { /* the check-in below shows the real error */ } }
+  let f; try { f = await sealSync(S.data, S.pass, { mode: 'home', rev: top + 1, writer: 'phone', holder: S.state.holder ?? null }); } catch (e) { toast(say(e)); return; }
   const text = JSON.stringify(f), name = syncFileName(f.state.rev), file = new File([text], name, { type: 'application/json' });
   const done = (d) => { S.state = { ...S.state, rev: f.state.rev, mode: 'home', writer: 'phone' }; S.dirty = false; d.close(); window.__aspRender?.(); };
   const d = h('dialog', {}); document.body.append(d); d.addEventListener('close', () => d.remove());
@@ -91,7 +166,7 @@ async function checkIn() {
     d.append(h('h3', { class: 'first' }, T("Check in")), h('p', {}, T("Saving your changes to {name}…", { name: S.conn.name })));
     d.showModal();
     try {
-      await S.conn.write(name, text); done(d); const d2 = h('dialog', {}, h('h3', { class: 'first' }, T("Checked in ✔")), h('p', {}, T("The new file ({name}) is in your {name2}. When it has synced to your computer, open Adim Starting Point there and press “Bring my data back”.", { name, name2: S.conn.name })), h('p', { class: 'mini' }, T("If you keep editing and check in again, the newest check-in is the one that counts.")), h('div', { class: 'row' }, finish, keep));
+      await S.conn.write(name, text); done(d); tidyMine(name); const d2 = h('dialog', {}, h('h3', { class: 'first' }, T("Checked in ✔")), h('p', {}, T("The new file ({name}) is in your {name2}. When it has synced to your computer, open Adim Starting Point there and press “Bring my data back”.", { name, name2: S.conn.name })), h('p', { class: 'mini' }, T("If you keep editing and check in again, the newest check-in is the one that counts.")), h('p', { class: 'mini' }, T("Changed your mind? Press “Keep editing”, or open this page again later: as long as your computer has not brought the data back, you can continue the errand.")), h('div', { class: 'row' }, finish, keep));
       document.body.append(d2); d2.addEventListener('close', () => d2.remove()); d2.showModal();
     } catch (e) { d.replaceChildren(h('h3', { class: 'first' }, T("Not saved")), h('p', { class: 'err' }, say(e)), h('p', {}, T("Your changes are still here. You can save the file by hand instead:")), manual(), h('div', { class: 'row' }, h('button', { class: 'b ghost', onclick: () => d.close() }, T("Close")))); }
     return;
@@ -110,8 +185,10 @@ async function checkIn() {
 window.ASP_PHONE = {
   dirty: () => S.dirty, checkIn: () => (S.calOnly ? calSync(true) : checkIn()), calOnly: () => S.calOnly, exit: () => exitPage(),
   settingsExtra: () => [h('h3', {}, T("This phone page")), h('div', { class: 'card' },
-    h('p', {}, T("Version {version}. ", { version: CFG.version || '?' }) + (S.calOnly ? T("Only your calendar is open here: it is merged with the calendar on your computer, and the newest edit of each event wins. ") : '') + T("Your data is held in this page only, and is gone when you close it. Your look settings stay on this phone.")),
+    h('p', {}, T("Version {version}. ", { version: CFG.version || '?' }) + (S.calOnly ? T("Only your calendar is open here: it is merged with the calendar on your computer, and the newest edit of each event wins. ") : '') + (autoEnabled() ? T("Your data is held in this page, and your changes are checked in to your cloud by themselves. What was checked in is still there when you open the page again. Your look settings stay on this phone.") : T("Your data is held in this page only, and is gone when you close it. Your look settings stay on this phone."))),
     h('div', { class: 'row' }, h('button', { class: 'b', onclick: () => window.ASP_PHONE.checkIn() }, S.calOnly ? (S.dirty ? T("Sync the calendar (save my changes)") : T("Sync the calendar")) : S.dirty ? T("Check in (save my changes)") : T("Check in")), h('button', { class: 'b ghost', onclick: () => { if (!S.dirty || confirm(T("You have changes that are not checked in. Forget everything on this page anyway?"))) lockAndForget(); } }, T("Lock and forget"))),
+    S.conn && !S.calOnly ? h('label', { class: 'remember' }, (() => { const c = h('input', { type: 'checkbox' }); c.checked = autoPref(); c.addEventListener('change', () => { LS.set('asp-phone-auto', c.checked); S.autoPaused = false; if (c.checked && S.dirty) autoSchedule(500); window.__aspRender?.(); }); return c; })(), h('span', {}, T("Check in automatically a few seconds after each change"))) : null,
+    S.conn && !S.calOnly ? h('p', { class: 'mini' }, T("Needs the cloud connection. Each automatic check-in is a real check-in: your computer then offers to bring your data back. The older files this page made are removed, so the folder does not fill up.") + (S.lastAuto ? ' ' + T("Last automatic check-in: {time}.", { time: new Date(S.lastAuto).toLocaleTimeString(localeTag()) }) : '')) : null,
     savedLoginExists() ? h('div', { class: 'row' }, h('button', { class: 'b ghost', onclick: () => { forgetLogin(); toast(T("The saved login was removed from this phone.")); window.__aspRender?.(); } }, T("Forget the saved cloud login"))) : null,
     h('p', { class: 'mini' }, S.conn ? T("Connected to {name} ({where}) until you close this page.", { name: S.conn.name, where: S.conn.where === 'the app folder' ? T("the app folder") : S.conn.where }) : T("Not connected to a cloud: you chose the file by hand.")))],
 };
@@ -123,7 +200,7 @@ const msg = (m, err) => m ? h('p', { class: err ? 'err' : 'ok', role: 'alert' },
 function takeFile(text, src, conn) {
   if (text.length > MAX_BYTES) throw new Error('too_big');
   let obj; try { obj = JSON.parse(text); } catch { throw new Error('bad_sync_file'); }
-  S.state = readSyncState(obj); S.file = obj; S.src = src; S.conn = conn ?? null;
+  S.state = readSyncState(obj); S.file = obj; S.src = src; S.conn = conn ?? null; S.fileName = conn && SYNC_NAME_RE.test(String(src)) ? String(src) : null;
 }
 // ------------------------------------------------------------ the calendar on its own: merged with the computer's copy, so the computer stays editable
 const calSig = (c) => c.events.map((e) => e.id + ':' + e.updated).sort().join(',') + '|' + c.deleted.map((t) => t.id + ':' + t.ts).sort().join(',');
@@ -283,7 +360,7 @@ function pickScreen(m, err, atWarn) {
           try { return await openCalWith(files, conn, pw.value); } catch (e) { return calUnlockScreen(files, conn.name, conn, say(e), true); }
         }
         const best = await newestFrom(conn); takeFile(best.text, best.name, conn);
-        if (S.state.mode !== 'errand') return unlockScreen();
+        if (S.state.mode !== 'errand') return unlockScreen(undefined, false, pw.value);
         try { await openBoardWith(pw.value); } catch (e) { unlockScreen(say(e), true); }
       } catch (e) {
         if (e?.message === 'cloud_auth') { forgetLogin(); return pickScreen(T("The cloud refused the saved login, so it was removed from this phone. Connect again below."), true); }
@@ -326,7 +403,9 @@ async function newestFrom(conn) {
 /** Opens the whole board from the file in S.file with the sync passphrase. */
 async function openBoardWith(passphrase) {
   const r = await openSync(S.file, passphrase); if ((r.data.dataVersion ?? 1) > DATA_VERSION) throw new Error('newer');
-  S.data = migrate(r.data, DATA_VERSION); S.pass = passphrase; S.file = null; await rememberNow(passphrase); await startApp();
+  S.data = migrate(r.data, DATA_VERSION); S.pass = passphrase; S.file = null; S.autoPaused = false; S.autoFails = 0;
+  S.mine = S.conn && S.state.writer === 'phone' && S.fileName ? [S.fileName] : [];   // 0.10.2: the phone's own last file is tidied up after the next check-in
+  await rememberNow(passphrase); await startApp();
 }
 /** Opens only the calendar from the calendar files with the sync passphrase. */
 async function openCalWith(files, conn, passphrase) {
@@ -340,25 +419,32 @@ async function rememberNow(passphrase) {
   try { await saveLogin(p, passphrase); setTimeout(() => toast(T("Your cloud login is remembered on this phone, locked with your sync passphrase.")), 800); }
   catch { setTimeout(() => toast(T("Your browser did not allow this page to remember the login.")), 800); }
 }
-function unlockScreen(m, err) {
-  const st = S.state, blocked = st.mode !== 'errand';
+function unlockScreen(m, err, known) {
+  const st = S.state, blocked = st.mode !== 'errand', canContinue = blocked && st.writer === 'phone';
   const pass = h('input', { type: 'password', 'aria-label': T("Sync passphrase"), autocomplete: 'off', placeholder: T("Sync passphrase") });
   const go = async () => {
-    try { await openBoardWith(pass.value); }
-    catch (e) { unlockScreen(say(e), true); }
+    try { await openBoardWith(known ?? pass.value); }
+    catch (e) { unlockScreen(say(e), true, known); }
   };
-  pass.addEventListener('keydown', (e) => e.key === 'Enter' && go());
+  // 0.10.2: your own last check-in can be continued as long as your computer has not brought it back (this page cannot see your computer, so you say so)
+  const sure = h('input', { type: 'checkbox', id: 'resume-sure' }), goOn = h('button', { class: 'b', disabled: true, onclick: go }, T("Continue the errand"));
+  sure.addEventListener('change', () => { goOn.disabled = !sure.checked; });
+  pass.addEventListener('keydown', (e) => e.key === 'Enter' && (!canContinue || sure.checked) && go());
   page(h('h2', {}, T("Unlock")), h('p', { class: 'mini' }, (S.src ? S.src + '. ' : '') + T("Saved {when} from: {writer}. Version {rev}.", { when: new Date(st.updated).toLocaleString(localeTag()), writer: st.writer === 'phone' ? T("Phone") : T("Computer"), rev: st.rev })),
-    blocked ? h('div', { class: 'card' }, h('p', { class: 'err' }, T("The data is on your computer, not out here.")), h('p', {}, T("This file says your computer holds the data right now. Editing it here would make two versions. On the computer, press “Take my data out” and let it sync, then open the new file.")), h('div', { class: 'row' }, h('button', { class: 'b ghost', onclick: () => pickScreen() }, T("Choose another file")))) : null,
+    canContinue ? h('div', { class: 'card' }, h('h3', { class: 'first' }, T("Your last check-in is still waiting for your computer")), h('p', {}, T("You checked in from this phone. This page cannot see your computer, so it cannot tell whether the computer has already brought your data back.")),
+      h('label', { class: 'remember' }, sure, h('span', {}, T("My computer has not brought this data back yet"))),
+      h('p', { class: 'mini' }, T("If it has, do not continue: your computer already holds these changes, and a second version made here would clash with it. Choose another file instead.")),
+      known == null ? pass : null, h('div', { class: 'row' }, goOn, h('button', { class: 'b ghost', onclick: () => pickScreen() }, T("Choose another file"))))
+    : blocked ? h('div', { class: 'card' }, h('p', { class: 'err' }, T("The data is on your computer, not out here.")), h('p', {}, T("This file says your computer holds the data right now. Editing it here would make two versions. On the computer, press “Take my data out” and let it sync, then open the new file.")), h('div', { class: 'row' }, h('button', { class: 'b ghost', onclick: () => pickScreen() }, T("Choose another file")))) : null,
     msg(m, err),
     blocked ? null : h('div', { class: 'card' }, pass, h('div', { class: 'row' }, h('button', { class: 'b', onclick: go }, T("Open")), h('button', { class: 'b ghost', onclick: () => pickScreen() }, T("Choose another file"))),
       h('p', { class: 'mini' }, T("This is the sync passphrase you made on the computer. It opens the file here in your browser; it is not sent anywhere."))));
-  if (!blocked) pass.focus();
+  if (!blocked || (canContinue && known == null)) pass.focus();
 }
 async function startApp() {
   if (S.started) return; S.started = true;
   $app.replaceChildren(h('p', { class: 'boot' }, T("Opening…")));
-  await import("./app.js?v=0.10.1");
+  await import("./app.js?v=0.10.2");
 }
 
 // ------------------------------------------------------------ install this page as an app (Android and other browsers that allow it)

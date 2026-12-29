@@ -2,7 +2,7 @@
 // What is stored there is only the encrypted sync file (see SYNC-FORMAT.md). The sync passphrase never leaves this page, and neither do your passwords:
 // they are used for the requests you start and are kept in memory only.
 // A connector is { name, list(), read(name), write(name, text) }. list() returns [{ name, mtime, size }].
-import { SYNC_NAME_RE } from './syncfile.js?v=0.10.1';
+import { SYNC_NAME_RE } from './syncfile.js?v=0.10.2';
 
 const te = new TextEncoder();
 const b64 = (u8) => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
@@ -49,7 +49,7 @@ export function nextcloud({ server, user, pass, folder = '' }) {
     },
     async read(name) { return (await req(url(name), { headers: { Authorization: auth } })).text(); },
     async write(name, text) { await req(url(name), { method: 'PUT', headers: { Authorization: auth, 'Content-Type': 'application/json' }, body: text }); },
-    async remove(name) { await req(url(name), { method: 'DELETE', headers: { Authorization: auth } }); },   // only ever called for old calendar files that were read and merged
+    async remove(name) { await req(url(name), { method: 'DELETE', headers: { Authorization: auth } }); },   // called for old calendar files that were read and merged, and (0.10.2) for the older check-in files this page itself made; never for the computer's file
   };
 }
 
