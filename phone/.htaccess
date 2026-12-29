@@ -2,6 +2,8 @@
 <IfModule mod_headers.c>
 Header always set Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https:; manifest-src 'self'; worker-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
 Header set Service-Worker-Allowed "/phone/"
+# The camera is allowed for this folder only, to read the QR code of a Nextcloud app password (the rest of the site keeps camera=()).
+Header always set Permissions-Policy "camera=(self), microphone=(), geolocation=()"
 # The site-wide rule for the home pages is a FilesMatch on index.html, and Apache applies that AFTER folder-level rules, so it would also hit /phone/index.html.
 # This block repeats the phone rule in the same form so that it wins again in this folder (added 29 Dec 2026, 0.10.0).
 <FilesMatch "^index\.html$">

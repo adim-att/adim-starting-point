@@ -1,15 +1,16 @@
 // Phone page for Adim Starting Point (errand mode).
 // It opens your encrypted sync file, then runs the same screens as the desktop app (ui/app.js and ui/style.css, copied here unchanged),
 // with a small service in this file in place of the desktop one. Your data and the sync passphrase stay in this page's memory:
-// nothing is stored in the browser except your look settings (and the small notes that you put the install offer away), and nothing is sent to me. If you connect a cloud, the encrypted file goes to that cloud and nowhere else.
-import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.10.0';
-import { view, apply, newData, DATA_VERSION } from './model.js?v=0.10.0';
-import { migrate } from './migrate.js?v=0.10.0';
-import { mergeCalendar } from './calendar.js?v=0.10.0';
-import { calendarRpc } from './calendar-rpc.js?v=0.10.0';
-import { nextcloud, dropboxStart, dropboxFinish } from './cloud.js?v=0.10.0';
-import { insight } from './insight.js?v=0.10.0';
-import { T, TN, N, setLanguage, chosenLanguage, localeTag, LANGS } from './i18n.js?v=0.10.0';
+// nothing is stored in the browser except your look settings, the small notes that you put the install offer away, and (only if you tick "Remember on this phone") your cloud login, encrypted with your sync passphrase (savedlogin.js). Nothing is sent to me. If you connect a cloud, the encrypted file goes to that cloud and nowhere else.
+import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.10.1';
+import { view, apply, newData, DATA_VERSION } from './model.js?v=0.10.1';
+import { migrate } from './migrate.js?v=0.10.1';
+import { mergeCalendar } from './calendar.js?v=0.10.1';
+import { calendarRpc } from './calendar-rpc.js?v=0.10.1';
+import { nextcloud, dropboxStart, dropboxFinish, parseNcLoginQr } from './cloud.js?v=0.10.1';
+import { savedLoginExists, saveLogin, loadLogin, forgetLogin } from './savedlogin.js?v=0.10.1';
+import { insight } from './insight.js?v=0.10.1';
+import { T, TN, N, setLanguage, chosenLanguage, localeTag, LANGS } from './i18n.js?v=0.10.1';
 
 const h = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -27,6 +28,8 @@ const ERR = {
   passphrase_short: N("The sync passphrase must have at least 8 characters."), newer: N("This file was made by a newer version of the app. Update this page (reload it) and the desktop app."),
   cloud_url: N("That does not look like a web address."), cloud_https: N("The address must start with https://."), cloud_auth: N("The cloud refused the sign-in. Check the user name and the app password (not your normal password)."),
   cloud_folder: N("The cloud could not find that folder. Check the folder name, or leave it empty for the top folder."), cloud_empty: N("No sync file was found in that folder. On the computer, press “Take my data out” first, and wait for it to sync."),
+  qr_not_nextcloud: N("That QR code is not a Nextcloud login code. In Nextcloud, make an app password and press “Show QR code for mobile apps”."), qr_none: N("No QR code was found in that picture. Take the screenshot again so that the whole QR code is in it."),
+  camera_denied: N("The camera was not allowed. Allow it in your browser’s settings for this page, or read the QR code from a picture instead."), qr_unsupported: N("This browser cannot read QR codes. Type the login instead."), no_saved_login: N("There is no saved login on this phone."),
   cloud_timeout: N("The cloud did not answer in time."), cloud_storage: N("Your browser does not allow this page to remember the sign-in step."),
   cloud_cors: N("Your browser was not allowed to talk to that cloud. Most often the cloud has to be told to accept requests from https://asp.adim.cc (this is called CORS). It is a one-time setting on the cloud; see the guide. You can use “Choose the file” meanwhile."),
   cloud_email: N("That looks like an email. Use your cloud user name, as shown in the app."), cloud_nocal: N("No calendar file was found in that folder. On the computer, open Settings, then Calendar, and turn on “Calendar sync with your phone” first, then wait for your sync tool."),
@@ -35,6 +38,7 @@ const ERR = {
 const say = (e) => (ERR[e?.message] ? T(ERR[e.message]) : /^cloud_http_/.test(e?.message ?? '') ? T("The cloud answered with an error ({code}).", { code: e.message.slice(11) }) : T("Something went wrong ({code}).", { code: e?.message ?? e }));
 
 let CFG = { version: '', dropboxAppKey: '' }, def = null;
+let pendingSave = null;   // the login to remember, kept here only until the sync passphrase has opened the file
 const S = { file: null, state: null, pass: '', data: null, dirty: false, src: null, conn: null, started: false, calOnly: false, rev: 0 };
 let allowAt = false, calTimer = null, calBusy = false;
 addEventListener('beforeunload', (e) => { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
@@ -108,6 +112,7 @@ window.ASP_PHONE = {
   settingsExtra: () => [h('h3', {}, T("This phone page")), h('div', { class: 'card' },
     h('p', {}, T("Version {version}. ", { version: CFG.version || '?' }) + (S.calOnly ? T("Only your calendar is open here: it is merged with the calendar on your computer, and the newest edit of each event wins. ") : '') + T("Your data is held in this page only, and is gone when you close it. Your look settings stay on this phone.")),
     h('div', { class: 'row' }, h('button', { class: 'b', onclick: () => window.ASP_PHONE.checkIn() }, S.calOnly ? (S.dirty ? T("Sync the calendar (save my changes)") : T("Sync the calendar")) : S.dirty ? T("Check in (save my changes)") : T("Check in")), h('button', { class: 'b ghost', onclick: () => { if (!S.dirty || confirm(T("You have changes that are not checked in. Forget everything on this page anyway?"))) lockAndForget(); } }, T("Lock and forget"))),
+    savedLoginExists() ? h('div', { class: 'row' }, h('button', { class: 'b ghost', onclick: () => { forgetLogin(); toast(T("The saved login was removed from this phone.")); window.__aspRender?.(); } }, T("Forget the saved cloud login"))) : null,
     h('p', { class: 'mini' }, S.conn ? T("Connected to {name} ({where}) until you close this page.", { name: S.conn.name, where: S.conn.where === 'the app folder' ? T("the app folder") : S.conn.where }) : T("Not connected to a cloud: you chose the file by hand.")))],
 };
 
@@ -169,9 +174,7 @@ function calUnlockScreen(files, src, conn, m, err) {
   const pass = h('input', { type: 'password', 'aria-label': T("Sync passphrase"), autocomplete: 'off', placeholder: T("Sync passphrase") });
   const go = async () => {
     try {
-      const { rem, maxRev } = await calMerge(files, pass.value);
-      S.data = { ...newData(def, Date.now()), calendar: { enabled: true, events: rem.events, deleted: rem.deleted } }; S.calOnly = true; S.rev = maxRev; S.pass = pass.value; S.conn = conn ?? null; S.dirty = false;
-      await startApp();
+      await openCalWith(files, conn, pass.value);
     } catch (e) { calUnlockScreen(files, src, conn, say(e), true); }
   };
   pass.addEventListener('keydown', (e) => e.key === 'Enter' && go());
@@ -181,7 +184,44 @@ function calUnlockScreen(files, src, conn, m, err) {
   pass.focus();
 }
 
+// ------------------------------------------------------------ reading the QR code of a Nextcloud app password (camera, or a picture)
+// The browser's own QR reader (BarcodeDetector, in Chrome on Android) does the reading: no code of other companies, and nothing leaves the phone.
+const QR_OK = typeof globalThis.BarcodeDetector === 'function';
+async function qrDetector() {
+  if (!QR_OK) throw new Error('qr_unsupported');
+  try { if (!(await globalThis.BarcodeDetector.getSupportedFormats()).includes('qr_code')) throw new Error('x'); } catch { throw new Error('qr_unsupported'); }
+  return new globalThis.BarcodeDetector({ formats: ['qr_code'] });
+}
+/** Opens the camera in a window and looks for the Nextcloud QR code, about four times a second. The camera is switched off as soon as the window closes. */
+function scanCamera(onLogin, onFail) {
+  const d = h('dialog', {}); document.body.append(d);
+  const video = h('video', { class: 'qrvideo', playsinline: true, autoplay: true }); video.muted = true;
+  const note = h('p', { class: 'mini', role: 'status' }, T("Point the camera at the QR code on your computer screen."));
+  let stream = null, timer = null, busy = false;
+  const stop = () => { clearInterval(timer); timer = null; try { stream?.getTracks().forEach((t) => t.stop()); } catch { /* already stopped */ } stream = null; video.srcObject = null; };
+  d.addEventListener('close', () => { stop(); d.remove(); });
+  d.append(h('h3', { class: 'first' }, T("Scan the QR code")), video, note, h('div', { class: 'row' }, h('button', { class: 'b ghost', type: 'button', onclick: () => d.close() }, T("Cancel"))));
+  d.showModal();
+  (async () => {
+    try {
+      const det = await qrDetector();
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+      if (!d.isConnected) { stop(); return; }
+      video.srcObject = stream; await video.play();
+      timer = setInterval(async () => {
+        if (busy) return; busy = true;
+        try {
+          for (const c of await det.detect(video)) {
+            try { const r = parseNcLoginQr(c.rawValue); d.close(); onLogin(r); return; } catch (e) { note.className = 'err'; note.textContent = say(e); }
+          }
+        } catch { /* a frame could not be read: try the next one */ } finally { busy = false; }
+      }, 250);
+    } catch (e) { d.close(); onFail(new Error(e?.name === 'NotAllowedError' || e?.name === 'SecurityError' || e?.name === 'NotFoundError' ? 'camera_denied' : e?.message === 'qr_unsupported' ? 'qr_unsupported' : 'camera_denied')); }
+  })();
+}
+
 function pickScreen(m, err, atWarn) {
+  pendingSave = null;
   const want = h('select', { 'aria-label': T("What to open") }, h('option', { value: 'all' }, T("My whole board (errand mode: the computer is read-only meanwhile)")), h('option', { value: 'cal', selected: sessionStorage.getItem('asp-phone-want') === 'cal' }, T("Only my calendar (the computer stays editable)")));
   const file = h('input', { type: 'file', accept: '.json,application/json', 'aria-label': T("Choose the sync file") });
   file.addEventListener('change', async () => {
@@ -205,9 +245,56 @@ function pickScreen(m, err, atWarn) {
       const best = await newestFrom(conn); takeFile(best.text, best.name, conn); unlockScreen();
     } catch (e) { pickScreen(say(e), true, e?.message === 'cloud_email'); }
   };
-  const doNc = connect(() => { const c = { server: server.value.trim(), user: user.value.trim(), folder: folder.value.trim() }; if (!c.server || !c.user || !pass.value) throw new Error('cloud_auth'); LS.set('asp-phone-nc', c); if (c.user.includes('@') && !allowAt) throw new Error('cloud_email'); return nextcloud({ ...c, pass: pass.value }); });
+  const doNc = connect(() => { const c = { server: server.value.trim(), user: user.value.trim(), folder: folder.value.trim() }; if (!c.server || !c.user || !pass.value) throw new Error('cloud_auth'); LS.set('asp-phone-nc', c); if (c.user.includes('@') && !allowAt) throw new Error('cloud_email'); const conn = nextcloud({ ...c, pass: pass.value }); pendingSave = remember.checked ? { ...c, pass: pass.value } : null; return conn; });
   const connectBtn = h('button', { class: 'b', type: 'submit' }, T("Connect and open"));
-  const ncForm = h('form', { autocomplete: 'on', onsubmit: (e) => { e.preventDefault(); doNc(); } }, server, user, pass, folder, h('div', { class: 'row' }, connectBtn));
+  const remember = h('input', { type: 'checkbox', id: 'ncremember' });
+  const ncForm = h('form', { autocomplete: 'on', onsubmit: (e) => { e.preventDefault(); doNc(); } }, server, user, pass, folder,
+    h('label', { class: 'remember', for: 'ncremember' }, remember, h('span', {}, T("Remember this cloud login on this phone, locked with my sync passphrase"))),
+    h('p', { class: 'mini' }, T("Then next time you only type your sync passphrase. The app password is stored here encrypted with a key made from that passphrase, and is never sent anywhere. Anyone who has this phone and can guess the passphrase could use it, so choose a long one. You can forget it at any time.")),
+    h('div', { class: 'row' }, connectBtn));
+  // scanning the QR code that Nextcloud shows once, right after you make an app password
+  const qrNote = h('p', { class: 'mini', role: 'status' });
+  const applyQr = (r, fromPicture) => {
+    server.value = r.server; user.value = r.user; pass.value = r.pass; LS.set('asp-phone-nc', { server: r.server, user: r.user, folder: folder.value.trim() });
+    qrNote.className = 'ok'; qrNote.textContent = T("The login was read from the QR code. Press “Connect and open” below.") + (fromPicture ? ' ' + T("Then delete that picture from your phone: it shows your app password.") : '');
+  };
+  const qrFail = (e) => { qrNote.className = 'err'; qrNote.textContent = say(e); };
+  const pic = h('input', { type: 'file', accept: 'image/*', hidden: true, 'aria-label': T("Read the QR code from a picture") });
+  pic.addEventListener('change', async () => {
+    const f = pic.files[0]; pic.value = ''; if (!f) return;
+    try { const det = await qrDetector(); const bmp = await createImageBitmap(f); const codes = await det.detect(bmp); bmp.close?.(); if (!codes.length) throw new Error('qr_none'); applyQr(parseNcLoginQr(codes[0].rawValue), true); } catch (e) { qrFail(e); }
+  });
+  const qrBox = QR_OK ? h('div', {}, h('div', { class: 'row' },
+      navigator.mediaDevices?.getUserMedia ? h('button', { class: 'b', type: 'button', onclick: () => scanCamera((r) => applyQr(r, false), qrFail) }, T("Scan the QR code")) : null,
+      h('button', { class: 'b ghost', type: 'button', onclick: () => pic.click() }, T("Read the QR code from a picture")), pic),
+    h('p', { class: 'mini' }, T("Nextcloud shows its QR code only once, right after you make an app password (Settings → Security → Show QR code for mobile apps). If you missed it, delete that app password and make a new one. A picture of the QR code shows your app password, so delete it afterwards.")), qrNote)
+    : h('p', { class: 'mini' }, T("This browser cannot read QR codes. Type the login below instead."));
+  // the saved login (only if you asked for it): type the sync passphrase and everything opens
+  const savedCard = () => {
+    const ncs = LS.get('asp-phone-nc') ?? {};
+    const pw = h('input', { type: 'password', 'aria-label': T("Sync passphrase"), autocomplete: 'off', placeholder: T("Sync passphrase") });
+    const openBtn = h('button', { class: 'b', type: 'button' }, T("Open"));
+    const go = async () => {
+      openBtn.disabled = true; openBtn.textContent = T("Connecting…");
+      try {
+        const c = await loadLogin(pw.value), conn = nextcloud({ server: c.server, user: c.user, folder: c.folder, pass: c.pass });
+        if (want.value === 'cal') {
+          const files = await calReadAll(conn); if (!files.length) throw new Error('cloud_nocal');
+          try { return await openCalWith(files, conn, pw.value); } catch (e) { return calUnlockScreen(files, conn.name, conn, say(e), true); }
+        }
+        const best = await newestFrom(conn); takeFile(best.text, best.name, conn);
+        if (S.state.mode !== 'errand') return unlockScreen();
+        try { await openBoardWith(pw.value); } catch (e) { unlockScreen(say(e), true); }
+      } catch (e) {
+        if (e?.message === 'cloud_auth') { forgetLogin(); return pickScreen(T("The cloud refused the saved login, so it was removed from this phone. Connect again below."), true); }
+        pickScreen(say(e), true);
+      }
+    };
+    pw.addEventListener('keydown', (e) => e.key === 'Enter' && go()); openBtn.addEventListener('click', go);
+    return h('div', { class: 'card' }, h('h3', { class: 'first' }, T("Open with your saved cloud login")),
+      h('p', { class: 'mini' }, ncs.server ? T("Saved on this phone for {server} (user {user}), locked with your sync passphrase. Type the passphrase to connect and open the newest file.", { server: ncs.server, user: ncs.user ?? '' }) : T("Saved on this phone, locked with your sync passphrase. Type the passphrase to connect and open the newest file.")),
+      pw, h('div', { class: 'row' }, openBtn, h('button', { class: 'b ghost', type: 'button', onclick: () => { forgetLogin(); pickScreen(T("The saved login was removed from this phone.")); } }, T("Forget the saved login"))));
+  };
   const lang = h('select', { 'aria-label': T("Language") }, [['system', T("Same as my computer")], ...LANGS].map(([v, l]) => h('option', { value: v, selected: chosenLanguage() === v }, l)));
   lang.addEventListener('change', async () => { await setLanguage(lang.value); pickScreen(); });
   const sections = [
@@ -216,9 +303,10 @@ function pickScreen(m, err, atWarn) {
     h('h2', {}, T("Open your data")), h('p', { class: 'mini' }, T("First, on your computer, open Adim Starting Point. For the whole board go to “Phone & sync” and press “Take my data out”. For the calendar only, turn on “Calendar sync with your phone” in Settings. Wait until your sync tool has put the file on your cloud.")), msg(m, err),
     atWarn ? h('div', { class: 'row' }, h('button', { class: 'b ghost', onclick: () => { allowAt = true; pickScreen(T("OK. Type the app password and press “Connect and open” to use the name as typed."), false); } }, T("My cloud user name really contains an @: use it anyway"))) : null,
     h('div', { class: 'card' }, h('label', { class: 'first' }, T("What do you want to open?")), want),
+    savedLoginExists() ? savedCard() : null,
     h('div', { class: 'card' }, h('h3', { class: 'first' }, T("Choose the file")), h('p', { class: 'mini' }, T("The simplest way. The file is called adim-starting-point.sync….json (whole board) or adim-starting-point-calendar-sync….json (calendar). On Android you can also install this page and use Share → Adim Starting Point from your cloud app.")), file),
-    h('div', { class: 'card' }, h('h3', { class: 'first' }, T("Connect your Nextcloud")), h('p', { class: 'mini' }, T("Make an app password in Nextcloud (Settings → Security). It is used only from this page, held in memory, and gone when you close the page. The cloud must allow this page (CORS), see the guide.")),
-      h('p', { class: 'mini' }, T("Log in to the cloud with your user name (for example asp-maria), not your email, when you make the app password, and use that same user name on the phone page. The desktop app shows it on the Account screen, with a Copy button.")), ncForm),
+    h('div', { class: 'card' }, h('h3', { class: 'first' }, T("Connect your Nextcloud")), h('p', { class: 'mini' }, T("Make an app password in Nextcloud (Settings → Security). It is used only from this page. Unless you ask this page to remember it, it is held in memory and gone when you close the page. The cloud must allow this page (CORS), see the guide.")),
+      h('p', { class: 'mini' }, T("Log in to the cloud with your user name (for example asp-maria), not your email, when you make the app password, and use that same user name on the phone page. The desktop app shows it on the Account screen, with a Copy button.")), qrBox, ncForm),
   ];
   if (CFG.dropboxAppKey) sections.push(h('div', { class: 'card' }, h('h3', { class: 'first' }, T("Connect Dropbox")), h('p', { class: 'mini' }, T("This page only sees its own folder inside Dropbox (Apps → the app folder), nothing else. In the desktop app, choose that same folder as the synced folder.")),
     h('div', { class: 'row' }, h('button', { class: 'b', onclick: async () => { try { sessionStorage.setItem('asp-phone-want', want.value); location.href = await dropboxStart(CFG.dropboxAppKey, location.origin + '/phone/'); } catch (e) { pickScreen(say(e), true); } } }, T("Connect Dropbox")))));
@@ -235,11 +323,28 @@ async function newestFrom(conn) {
   if (!best) throw new Error('cloud_empty');
   return best;
 }
+/** Opens the whole board from the file in S.file with the sync passphrase. */
+async function openBoardWith(passphrase) {
+  const r = await openSync(S.file, passphrase); if ((r.data.dataVersion ?? 1) > DATA_VERSION) throw new Error('newer');
+  S.data = migrate(r.data, DATA_VERSION); S.pass = passphrase; S.file = null; await rememberNow(passphrase); await startApp();
+}
+/** Opens only the calendar from the calendar files with the sync passphrase. */
+async function openCalWith(files, conn, passphrase) {
+  const { rem, maxRev } = await calMerge(files, passphrase);
+  S.data = { ...newData(def, Date.now()), calendar: { enabled: true, events: rem.events, deleted: rem.deleted } }; S.calOnly = true; S.rev = maxRev; S.pass = passphrase; S.conn = conn ?? null; S.dirty = false;
+  await rememberNow(passphrase); await startApp();
+}
+/** Only if you ticked "Remember on this phone": stores the cloud login, encrypted with the sync passphrase that has just opened the file. */
+async function rememberNow(passphrase) {
+  const p = pendingSave; pendingSave = null; if (!p) return;
+  try { await saveLogin(p, passphrase); setTimeout(() => toast(T("Your cloud login is remembered on this phone, locked with your sync passphrase.")), 800); }
+  catch { setTimeout(() => toast(T("Your browser did not allow this page to remember the login.")), 800); }
+}
 function unlockScreen(m, err) {
   const st = S.state, blocked = st.mode !== 'errand';
   const pass = h('input', { type: 'password', 'aria-label': T("Sync passphrase"), autocomplete: 'off', placeholder: T("Sync passphrase") });
   const go = async () => {
-    try { const r = await openSync(S.file, pass.value); if ((r.data.dataVersion ?? 1) > DATA_VERSION) throw new Error('newer'); S.data = migrate(r.data, DATA_VERSION); S.pass = pass.value; S.file = null; await startApp(); }
+    try { await openBoardWith(pass.value); }
     catch (e) { unlockScreen(say(e), true); }
   };
   pass.addEventListener('keydown', (e) => e.key === 'Enter' && go());
@@ -253,7 +358,7 @@ function unlockScreen(m, err) {
 async function startApp() {
   if (S.started) return; S.started = true;
   $app.replaceChildren(h('p', { class: 'boot' }, T("Opening…")));
-  await import("./app.js?v=0.10.0");
+  await import("./app.js?v=0.10.1");
 }
 
 // ------------------------------------------------------------ install this page as an app (Android and other browsers that allow it)

@@ -66,3 +66,9 @@ html.phone nav button.checkin{font-weight:600}
 
 .openpage .steps{margin:8px 0 0;padding-inline-start:22px}.openpage .steps li{margin:4px 0}
 .installnote{border:1px solid var(--accent,#1b6652)}
+
+/* 0.10.1: remember the cloud login, and the QR scan window */
+.openpage label.remember{display:flex;gap:10px;align-items:flex-start;margin:10px 0 4px;line-height:1.4}
+.openpage label.remember input{flex:none;width:22px;height:22px;margin:1px 0 0}
+dialog .qrvideo{display:block;width:100%;max-height:55vh;background:#000;border-radius:8px;object-fit:cover}
+.openpage p.ok,.openpage p.err{margin:8px 0}

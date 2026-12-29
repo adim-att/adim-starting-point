@@ -2,7 +2,7 @@
 // What is stored there is only the encrypted sync file (see SYNC-FORMAT.md). The sync passphrase never leaves this page, and neither do your passwords:
 // they are used for the requests you start and are kept in memory only.
 // A connector is { name, list(), read(name), write(name, text) }. list() returns [{ name, mtime, size }].
-import { SYNC_NAME_RE } from './syncfile.js?v=0.10.0';
+import { SYNC_NAME_RE } from './syncfile.js?v=0.10.1';
 
 const te = new TextEncoder();
 const b64 = (u8) => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
@@ -51,6 +51,25 @@ export function nextcloud({ server, user, pass, folder = '' }) {
     async write(name, text) { await req(url(name), { method: 'PUT', headers: { Authorization: auth, 'Content-Type': 'application/json' }, body: text }); },
     async remove(name) { await req(url(name), { method: 'DELETE', headers: { Authorization: auth } }); },   // only ever called for old calendar files that were read and merged
   };
+}
+
+// ---------------------------------------------------------------- the QR code that Nextcloud shows after you make an app password
+/** Reads the text of that QR code: nc://login/user:NAME&password:APP-PASSWORD&server:https://your.cloud
+ *  Returns { server, user, pass }. It only reads text: nothing is sent anywhere, and nothing is stored here. */
+export function parseNcLoginQr(text) {
+  const m = /^nc:\/\/login\/([^\s]{1,2000})$/i.exec(String(text ?? '').trim());
+  if (!m) throw new Error('qr_not_nextcloud');
+  const got = {};
+  for (const part of m[1].split('&')) {
+    const i = part.indexOf(':'); if (i < 1) continue;
+    const k = part.slice(0, i); if (k !== 'user' && k !== 'password' && k !== 'server') continue;
+    let v = part.slice(i + 1); try { v = decodeURIComponent(v); } catch { /* keep as is */ }
+    got[k] = v;
+  }
+  if (!got.user || !got.password || !got.server) throw new Error('qr_not_nextcloud');
+  if (!/^https:\/\//i.test(got.server)) throw new Error('cloud_https');
+  try { new URL(got.server); } catch { throw new Error('cloud_url'); }
+  return { server: got.server.replace(/\/+$/, ''), user: got.user, pass: got.password };
 }
 
 // ---------------------------------------------------------------- Dropbox (OAuth with PKCE; the app only sees its own App folder)
