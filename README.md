@@ -40,4 +40,4 @@ This repository and the program are proprietary. They are separate from [adim.cc
 
 ## Groups
 
-Group Mode (the Groups screen) keeps a shared, signed record for people who work together, in a folder that the members sync themselves. It makes no network request. The code is in `core/group-*.js`; how it works is described on https://asp.adim.cc/groups-technical.
+Group Mode (the Groups screen) keeps a shared, signed record of what a group of adults voluntarily intend (rules the members confirm, decisions by vote, tasks, notices), in a folder that the members sync themselves. It makes no network request. The code is in `core/group-*.js`; how it works is described on https://asp.adim.cc/groups-technical.

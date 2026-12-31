@@ -130,6 +130,7 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
   // The AI features: settings in ai.json (nothing but switches and the address of a local AI, never data). Everything the AI side holds in memory is dropped on lock.
   // Group Mode: this computer's member keys live in groups.json, outside data.json (so not in backups, exports, the phone file or what the AI helper reads).
   const gs = createGroupStore({ dir, store });
+  gs.forbidden = () => [sy.folder, cl.publish.folder];     // a group never lives in the Phone and sync folder (so never in the optional ASP cloud account), nor in the calendar publish folder
   const aiFile = join(dir, 'ai.json');
   const aiH = aiRpc({ def, get: () => { needData(); return data; }, now, fetchFn: aiFetch, load: () => readJson(aiFile, {}), save: (c) => writeJson(aiFile, c),
     accept: (action, o = {}) => { needData(); mustWrite(); if (o.snapshot) store.snapshot('before-ai-delete'); persist(apply(def, data, action, now())); return fullView(); }, logNet, canUse: licOk });
@@ -397,8 +398,7 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     },
 
     ...aiH.methods,
-    ...groupRpc({ gs, ready: needData, canWrite: () => { needData(); mustWrite(); }, now,
-      addToBoard: (text) => { needData(); mustWrite(); persist(apply(def, data, { type: 'addTodo', pillar: 'goals', text }, now())); return fullView(); } }),
+    ...groupRpc({ gs, ready: needData, canWrite: () => { needData(); mustWrite(); }, now }),
     // ----- the calendar (shared with the phone page): range, due, import, export.ics, share.build, delete.all. Nothing here goes over the network.
     ...calendarRpc({ def, get: () => { needData(); return data; }, put: (n) => persist(n), canEdit: () => { needData(); mustWrite(); }, canShare: () => { needData(); licOk(); }, remind: () => MUTATING_OK.has(licState().state), view: () => fullView(), now }),
     // ----- a live .ics file in a folder of your choice, for the calendar program of your desktop. Not encrypted, and the app says so.

@@ -48,4 +48,4 @@ The **People** list and the **Insight** screen make **no network request**. They
 
 The program keeps a list of its last 60 requests (`network-log.json`) and shows it to the user on the Account screen.
 
-**Group Mode (Groups screen, desktop only) makes no network request.** The signed group files are written to and read from a folder the user chose; the user's own sync tool (Nextcloud, Syncthing, a USB stick) moves them. The program has no group server, no relay and no directory.
+**Group Mode (Groups screen, desktop only) makes no network request.** The signed group files are written to and read from a folder the user chose; the user's own sync tool (Nextcloud, Syncthing, a USB stick) moves them. The program has no group server, no relay and no directory. A group folder cannot be the folder used for Phone and sync or for the published calendar, so groups never travel through the optional cloud account.

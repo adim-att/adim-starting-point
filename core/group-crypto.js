@@ -30,7 +30,9 @@ const rawPub = (k) => k.publicKey.export({ type: 'spki', format: 'der' }).subarr
 const rawPriv = (k) => k.privateKey.export({ type: 'pkcs8', format: 'der' }).subarray(-32);
 const pubKey = (raw, spki) => createPublicKey({ key: Buffer.concat([spki, raw]), format: 'der', type: 'spki' });
 const privKey = (raw, pk8) => createPrivateKey({ key: Buffer.concat([pk8, raw]), format: 'der', type: 'pkcs8' });
-const isB64Len = (s, n) => typeof s === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(s) && unb64(s).length === n;
+/** Canonical base64 only: a second spelling of the same bytes would be a second file with another hash for the same signed action. */
+export const canonB64 = (s) => typeof s === 'string' && s.length <= 200000 && /^[A-Za-z0-9+/]*={0,2}$/.test(s) && b64(unb64(s)) === s;
+const isB64Len = (s, n) => canonB64(s) && unb64(s).length === n;
 export const isKey32 = (s) => isB64Len(s, 32);
 
 /** A new member identity for ONE group: a signing pair and an encryption pair (base64 raw bytes). A new identity per group, so groups cannot be linked by a shared key. */

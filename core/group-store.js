@@ -15,13 +15,15 @@ const cleanIdentity = (i) => (i && i.sign && i.enc && isKey32(i.sign.pub) && isK
 export { cleanIdentity };
 export const cleanLabel = (s) => String(s ?? '').normalize('NFC').replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, 40);
 
+/** My own view of group tasks: only a reference (the task's id) and what I decided for myself (a date, a pin). Nothing of the task itself is copied here. */
+const cleanLinks = (o) => { const out = {}; if (!o || typeof o !== 'object') return out; for (const [id, v] of Object.entries(o).slice(0, 200)) if (/^[0-9a-f]{64}$/.test(id)) out[id] = { due: /^\d{4}-\d{2}-\d{2}$/.test(String(v?.due ?? '')) ? v.due : null, pin: !!v?.pin }; return out; };
 export function createGroupStore({ dir, store }) {
   const file = join(dir, 'groups.json');
   let mem = null;
   const empty = () => ({ v: 1, groups: {}, pending: {} });
   const clean = (o) => {
     const out = empty(); if (!o || typeof o !== 'object') return out;
-    for (const [gid, g] of Object.entries(o.groups ?? {})) { const id = cleanIdentity(g?.identity); if (/^[0-9a-f]{32}$/.test(gid) && id && typeof g.folder === 'string') out.groups[gid] = { gid, name: cleanLabel(g.name), label: cleanLabel(g.label), folder: g.folder, identity: id, added: Number(g.added) || 0 }; }
+    for (const [gid, g] of Object.entries(o.groups ?? {})) { const id = cleanIdentity(g?.identity); if (/^[0-9a-f]{32}$/.test(gid) && id && typeof g.folder === 'string') out.groups[gid] = { gid, name: cleanLabel(g.name), label: cleanLabel(g.label), folder: g.folder, identity: id, added: Number(g.added) || 0, seen: /^[0-9a-f]{64}$/.test(String(g.seen ?? '')) ? g.seen : null, links: cleanLinks(g.links) }; }
     for (const [pid, p] of Object.entries(o.pending ?? {})) { const id = cleanIdentity(p?.identity); if (/^[0-9a-f]{16}$/.test(pid) && id) out.pending[pid] = { id: pid, label: cleanLabel(p.label), identity: id, added: Number(p.added) || 0 }; }
     return out;
   };
@@ -41,9 +43,13 @@ export function createGroupStore({ dir, store }) {
 
     // ---- the group folder
     folderOf(base, gid) { return join(resolve(base), `asp-group.${gid}`); },
+    /** Folders a group may not use: the folder of Phone and sync (and so the optional ASP cloud account) and the calendar publish folder. A group uses your own sync tool, never ASP's. */
+    forbidden: () => [],
     checkFolder(p) {
       const f = String(p ?? ''); if (!f || f.length > 1000 || !isAbsolute(f) || f.includes('\0')) throw new Error('bad_folder');
-      const r = resolve(f); let st; try { st = statSync(r); } catch { throw new Error('bad_folder'); } if (!st.isDirectory()) throw new Error('bad_folder'); return r;
+      const r = resolve(f); let st; try { st = statSync(r); } catch { throw new Error('bad_folder'); } if (!st.isDirectory()) throw new Error('bad_folder');
+      for (const x of api.forbidden()) { if (!x) continue; const b = resolve(x); if (r === b || r.startsWith(b + '/') || r.startsWith(b + '\\')) throw new Error('group_folder_is_sync'); }
+      return r;
     },
     /** The group folder a person points at: either the asp-group.<id> folder itself, or the folder that contains one (only one, or `gid` names which). */
     findGroupDir(p, gid = null) {
