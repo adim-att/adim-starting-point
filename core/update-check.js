@@ -33,5 +33,8 @@ export async function checkForUpdate({ updatesUrl, siteUrl, keys, current, fetch
   if (m?.app !== 'adim-starting-point' || !/^\d+\.\d+\.\d+$/.test(m.version) || !Number.isInteger(m.seq) || !okFiles) return { status: 'bad_manifest' };
   if (m.seq < lastSeq) return { status: 'stale' };
   const url = typeof m.url === 'string' && m.url.startsWith(siteUrl) ? m.url : `${siteUrl}/#download`;
-  return { status: 'ok', seq: m.seq, current, latest: m.version, available: cmpVersion(m.version, current) > 0, notes: String(m.notes ?? '').slice(0, 600), url, released: m.released ?? null, files: m.files };
+  // optional security notice, signed together with everything else: versions BELOW `below` have a known security problem that the newest version fixes
+  const sec = m.security && typeof m.security === 'object' && /^\d+\.\d+\.\d+$/.test(String(m.security.below)) && typeof m.security.text === 'string' ? { below: m.security.below, text: m.security.text.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ').slice(0, 300), affected: cmpVersion(current, m.security.below) < 0 } : null;
+  const supportEnds = typeof m.supportEnds === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(m.supportEnds) ? m.supportEnds : null;
+  return { status: 'ok', seq: m.seq, security: sec, supportEnds, current, latest: m.version, available: cmpVersion(m.version, current) > 0, notes: String(m.notes ?? '').slice(0, 600), url, released: m.released ?? null, files: m.files };
 }

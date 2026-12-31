@@ -1,7 +1,7 @@
 // Local storage: one data file, atomic writes, daily snapshots, optional passphrase and recovery key (scrypt + AES-256-GCM).
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, readdirSync, unlinkSync, copyFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
-import { scryptSync, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
+import { scryptSync, randomBytes, createCipheriv, createDecipheriv, hkdfSync } from 'node:crypto';
 
 const KEEP = 14;
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 128 * 1024 * 1024 };
@@ -131,5 +131,23 @@ export function openStore(dir) {
       return openAny(text, secret, mem()).obj;
     },
     rawText: () => readFileSync(file, 'utf8'),
+    /** For small side files that must not leave in backups (group keys). Sealed under a key derived from the data key when a passphrase protects the data; otherwise plain text, protected only by the computer account. */
+    sealText(text) {
+      if (!dek) return JSON.stringify({ asp: 'side', v: 1, enc: false, text: String(text) });
+      const k = Buffer.from(hkdfSync('sha256', dek, Buffer.alloc(0), Buffer.from('asp-side-file-v1'), 32)), iv = randomBytes(12), c = createCipheriv('aes-256-gcm', k, iv);
+      const ct = Buffer.concat([c.update(String(text), 'utf8'), c.final()]);
+      return JSON.stringify({ asp: 'side', v: 1, enc: true, iv: b64(iv), tag: b64(c.getAuthTag()), ct: b64(ct) });
+    },
+    /** Returns the text, or throws Error('side_locked') when it is sealed and the data key is not in memory, or Error('side_bad') when it cannot be read. */
+    openText(raw) {
+      let j; try { j = JSON.parse(raw); } catch { throw new Error('side_bad'); }
+      if (!j || j.asp !== 'side' || j.v !== 1) throw new Error('side_bad');
+      if (!j.enc) { if (typeof j.text !== 'string') throw new Error('side_bad'); return j.text; }
+      if (!dek) throw new Error('side_locked');
+      try {
+        const k = Buffer.from(hkdfSync('sha256', dek, Buffer.alloc(0), Buffer.from('asp-side-file-v1'), 32)), d = createDecipheriv('aes-256-gcm', k, unb64(j.iv)); d.setAuthTag(unb64(j.tag));
+        return Buffer.concat([d.update(unb64(j.ct)), d.final()]).toString('utf8');
+      } catch { throw new Error('side_bad'); }
+    },
   };
 }

@@ -13,6 +13,8 @@ import { calOf, mergeCalendar } from './calendar.js';
 import { toICS, localZone, wallOf } from './ical.js';
 import { calendarRpc } from './calendar-rpc.js';
 import { aiRpc } from './ai-rpc.js';
+import { createGroupStore } from './group-store.js';
+import { groupRpc } from './group-rpc.js';
 import { insight } from './insight.js';
 import { parseVcf } from './vcard.js';
 import { cleanUrl, hostOf, fetchFeed, cleanSettings as cleanFeeds, mergeItems, plain, FEED_LIMITS } from './feeds.js';
@@ -116,7 +118,8 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     needData();
     const v = view(def, data, now());
     const ais = aiH.methods['ai.state']();
-    return { ...v, ai: { localReady: ais.local.ready, suggestions: ais.suggestions, connectorOn: ais.connector.on, rev: ais.rev, dataRev: ais.dataRev }, sync: { configured: !!sy.folder, errand: !!sy.errand, calendar: !!cl.sync.on }, license: licState(), needsCarryOver: needsCarryOver(data, now()), carryItems: data.todos.filter((t) => t.marker === 'today' && t.state !== 'done' && t.state !== 'failed').length, appVersion };
+    // needsCarryOver: not while the data is out on the phone, or read-only: the answer could not be saved and the question would come back every time
+    return { ...v, ai: { localReady: ais.local.ready, suggestions: ais.suggestions, connectorOn: ais.connector.on, rev: ais.rev, dataRev: ais.dataRev }, sync: { configured: !!sy.folder, errand: !!sy.errand, calendar: !!cl.sync.on }, license: licState(), needsCarryOver: !sy.errand && MUTATING_OK.has(licState().state) && needsCarryOver(data, now()), carryItems: data.todos.filter((t) => t.marker === 'today' && t.state !== 'done' && t.state !== 'failed').length, appVersion };
   };
   const persist = (next) => {
     store.snapshot(); // one automatic snapshot per day
@@ -125,6 +128,8 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
   const mustWrite = () => { if (!MUTATING_OK.has(licState().state)) throw new Error('read_only'); if (sy.errand) throw new Error('errand_on'); };
   const licOk = () => { if (!MUTATING_OK.has(licState().state)) throw new Error('read_only'); };
   // The AI features: settings in ai.json (nothing but switches and the address of a local AI, never data). Everything the AI side holds in memory is dropped on lock.
+  // Group Mode: this computer's member keys live in groups.json, outside data.json (so not in backups, exports, the phone file or what the AI helper reads).
+  const gs = createGroupStore({ dir, store });
   const aiFile = join(dir, 'ai.json');
   const aiH = aiRpc({ def, get: () => { needData(); return data; }, now, fetchFn: aiFetch, load: () => readJson(aiFile, {}), save: (c) => writeJson(aiFile, c),
     accept: (action, o = {}) => { needData(); mustWrite(); if (o.snapshot) store.snapshot('before-ai-delete'); persist(apply(def, data, action, now())); return fullView(); }, logNet, canUse: licOk });
@@ -207,7 +212,7 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     /** Lock the app now: forget the data and the passphrase in memory. Only possible when a passphrase protects the data file. */
     lock() {
       if (!store.hasPassphrase()) throw new Error('no_passphrase');
-      data = null; syncPassMem = null; pubSig = ''; aiH.forget(); store.lock(); return { locked: true };
+      data = null; syncPassMem = null; pubSig = ''; aiH.forget(); gs.forget(); store.lock(); return { locked: true };
     },
     view: () => fullView(),
     dispatch({ action }) {
@@ -392,6 +397,8 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     },
 
     ...aiH.methods,
+    ...groupRpc({ gs, ready: needData, canWrite: () => { needData(); mustWrite(); }, now,
+      addToBoard: (text) => { needData(); mustWrite(); persist(apply(def, data, { type: 'addTodo', pillar: 'goals', text }, now())); return fullView(); } }),
     // ----- the calendar (shared with the phone page): range, due, import, export.ics, share.build, delete.all. Nothing here goes over the network.
     ...calendarRpc({ def, get: () => { needData(); return data; }, put: (n) => persist(n), canEdit: () => { needData(); mustWrite(); }, canShare: () => { needData(); licOk(); }, remind: () => MUTATING_OK.has(licState().state), view: () => fullView(), now }),
     // ----- a live .ics file in a folder of your choice, for the calendar program of your desktop. Not encrypted, and the app says so.
@@ -454,9 +461,10 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
       needData();
       if (!passphrase || String(passphrase).length < 8) throw new Error('passphrase_short');
       if (confirm !== undefined && String(confirm) !== String(passphrase)) throw new Error('passphrase_mismatch');
-      store.setPassphrase(String(passphrase), data); return { ok: true, hasRecovery: store.hasRecovery() };
+      if (gs.exists()) gs.load();            // read the group keys while the old data key is still here, then seal them again under the new one
+      store.setPassphrase(String(passphrase), data); gs.save(); return { ok: true, hasRecovery: store.hasRecovery() };
     },
-    'passphrase.remove'() { needData(); store.setPassphrase(null, data); return { ok: true }; },
+    'passphrase.remove'() { needData(); if (gs.exists()) gs.load(); store.setPassphrase(null, data); gs.save(); return { ok: true }; },
     'passphrase.state': () => ({ enabled: store.hasPassphrase(), hasRecovery: store.hasRecovery() }),
     /** Make a new recovery key. It is returned once and never stored in readable form. */
     'recovery.create'() { needData(); if (!store.hasPassphrase()) throw new Error('no_passphrase'); return { key: store.createRecovery(data) }; },

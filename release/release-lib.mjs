@@ -18,11 +18,11 @@ export function keygen(dir) {
 }
 
 /** Writes SHA256SUMS(+.sig, raw binary for openssl) and latest.json(+.sig, base64 for the app) into outDir. */
-export function signRelease({ privateKeyPem, files, version, notes = '', url, outDir, now = Date.now() }) {
+export function signRelease({ privateKeyPem, files, version, notes = '', url, outDir, now = Date.now(), security = null, supportEnds = null }) {
   const key = createPrivateKey(privateKeyPem);
   const list = files.map((p) => ({ name: p.split('/').pop(), sha256: sha256File(p), size: statSync(p).size })).sort((a, b) => a.name.localeCompare(b.name));
   const sums = list.map((f) => `${f.sha256}  ${f.name}`).join('\n') + '\n';
-  const manifest = JSON.stringify({ app: 'adim-starting-point', version, seq: Math.floor(now / 1000), released: new Date(now).toISOString().slice(0, 10), notes, url, files: list }, null, 2) + '\n';
+  const manifest = JSON.stringify({ app: 'adim-starting-point', version, seq: Math.floor(now / 1000), released: new Date(now).toISOString().slice(0, 10), notes, url, ...(supportEnds ? { supportEnds } : {}), ...(security ? { security } : {}), files: list }, null, 2) + '\n';
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, 'SHA256SUMS'), sums);
   writeFileSync(join(outDir, 'SHA256SUMS.sig'), sign(null, Buffer.from(sums), key));

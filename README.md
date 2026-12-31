@@ -37,3 +37,7 @@ The license server's secrets and customer data, the website's server settings, a
 See `LICENSE`. You may read, run the engine tests and verify. You may not copy it into another product or redistribute it.
 
 This repository and the program are proprietary. They are separate from [adim.cc](https://adim.cc), whose articles and media are published under the Creative Commons license CC BY-NC-SA 4.0. That Creative Commons license does not apply to the program or the code in this repository. The one exception is `SYNC-FORMAT.md`, the written description of the sync file format, which is published under CC BY-NC-SA 4.0 (see the license line inside that file).
+
+## Groups
+
+Group Mode (the Groups screen) keeps a shared, signed record for people who work together, in a folder that the members sync themselves. It makes no network request. The code is in `core/group-*.js`; how it works is described on https://asp.adim.cc/groups-technical.

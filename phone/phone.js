@@ -2,15 +2,17 @@
 // It opens your encrypted sync file, then runs the same screens as the desktop app (ui/app.js and ui/style.css, copied here unchanged),
 // with a small service in this file in place of the desktop one. Your data and the sync passphrase stay in this page's memory:
 // nothing is stored in the browser except your look settings, the small notes that you put the install offer away, and whether you switched off the automatic check-in, (only if you tick "Remember on this phone") your cloud login, encrypted with your sync passphrase (savedlogin.js). Nothing is sent to me. If you connect a cloud, the encrypted file goes to that cloud and nowhere else.
-import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.10.2';
-import { view, apply, newData, DATA_VERSION } from './model.js?v=0.10.2';
-import { migrate } from './migrate.js?v=0.10.2';
-import { mergeCalendar } from './calendar.js?v=0.10.2';
-import { calendarRpc } from './calendar-rpc.js?v=0.10.2';
-import { nextcloud, dropboxStart, dropboxFinish, parseNcLoginQr } from './cloud.js?v=0.10.2';
-import { savedLoginExists, saveLogin, loadLogin, forgetLogin } from './savedlogin.js?v=0.10.2';
-import { insight } from './insight.js?v=0.10.2';
-import { T, TN, N, setLanguage, chosenLanguage, localeTag, LANGS } from './i18n.js?v=0.10.2';
+import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.11.0';
+import { view, apply, newData, needsCarryOver, DATA_VERSION } from './model.js?v=0.11.0';
+import { migrate } from './migrate.js?v=0.11.0';
+import { mergeCalendar } from './calendar.js?v=0.11.0';
+import { calendarRpc } from './calendar-rpc.js?v=0.11.0';
+import { nextcloud, dropboxStart, dropboxFinish, parseNcLoginQr } from './cloud.js?v=0.11.0';
+import { savedLoginExists, saveLogin, loadLogin, forgetLogin } from './savedlogin.js?v=0.11.0';
+import { insight } from './insight.js?v=0.11.0';
+import { installEnterKey } from './enter-key.js?v=0.11.0';
+installEnterKey();
+import { T, TN, N, setLanguage, chosenLanguage, localeTag, LANGS } from './i18n.js?v=0.11.0';
 
 const h = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -44,12 +46,13 @@ const S = { file: null, state: null, pass: '', data: null, dirty: false, src: nu
   chg: 0, mine: [], fileName: null, autoBusy: false, autoAgain: false, autoPaused: false, autoFails: 0, autoToasted: false, lastAuto: 0 };
 let allowAt = false, calTimer = null, calBusy = false;
 addEventListener('beforeunload', (e) => { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
-const toast = (m) => { const t = h('div', { class: 'toast', role: 'status' }, m); document.body.append(t); setTimeout(() => t.remove(), 6000); };
+// A message goes INSIDE an open window (dialog): a modal window sits above the whole page, so a message on the page would be hidden behind it.
+const toast = (m) => { const t = h('div', { class: 'toast', role: 'alert' }, m), d = [...document.querySelectorAll('dialog[open]')].pop(); (d || document.body).append(t); if (d) d.addEventListener('close', () => { if (t.parentNode) document.body.append(t); }, { once: true }); setTimeout(() => t.remove(), Math.max(6000, Math.min(20000, String(m).length * 60))); };
 
 // ------------------------------------------------------------ what the app's screens ask for (the same questions the desktop service answers)
 const fullView = () => ({
   ...view(def, S.data, Date.now()),
-  sync: { configured: false, errand: false }, license: { state: 'active', plan: 'phone', now: Date.now() }, needsCarryOver: false, carryItems: 0, appVersion: CFG.version || '',
+  sync: { configured: false, errand: false }, license: { state: 'active', plan: 'phone', now: Date.now() }, needsCarryOver: !S.calOnly && needsCarryOver(S.data, Date.now()), carryItems: (S.data.todos || []).filter((t) => t.marker === 'today' && t.state !== 'done' && t.state !== 'failed').length, appVersion: CFG.version || '',   // the phone asks about a new day too (it used to never ask, so the computer asked after the phone's days of work)
 });
 const methods = {
   'app.config': () => ({ manageUrl: '', pricingUrl: '', withdrawUrl: '', docsUrl: 'https://asp.adim.cc/docs', siteUrl: 'https://asp.adim.cc', supportEmail: '' }),
@@ -254,7 +257,7 @@ function calUnlockScreen(files, src, conn, m, err) {
       await openCalWith(files, conn, pass.value);
     } catch (e) { calUnlockScreen(files, src, conn, say(e), true); }
   };
-  pass.addEventListener('keydown', (e) => e.key === 'Enter' && go());
+  pass.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
   page(h('h2', {}, T("Open the calendar")), h('p', { class: 'mini' }, (src ? src + '. ' : '') + TN("{n} calendar file, newest version {rev}.", "{n} calendar files, newest version {rev}.", files.length, { rev: Math.max(...files.map((f) => f.st.rev)) })), msg(m, err),
     h('div', { class: 'card' }, pass, h('div', { class: 'row' }, h('button', { class: 'b', onclick: go }, T("Open the calendar")), h('button', { class: 'b ghost', onclick: () => pickScreen() }, T("Back"))),
       h('p', { class: 'mini' }, T("This is the same sync passphrase as for the rest of the app. It opens the file here in your browser; it is not sent anywhere. Only the calendar is opened: your to-dos and the rest stay where they are."))));
@@ -367,7 +370,7 @@ function pickScreen(m, err, atWarn) {
         pickScreen(say(e), true);
       }
     };
-    pw.addEventListener('keydown', (e) => e.key === 'Enter' && go()); openBtn.addEventListener('click', go);
+    pw.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } }); openBtn.addEventListener('click', go);
     return h('div', { class: 'card' }, h('h3', { class: 'first' }, T("Open with your saved cloud login")),
       h('p', { class: 'mini' }, ncs.server ? T("Saved on this phone for {server} (user {user}), locked with your sync passphrase. Type the passphrase to connect and open the newest file.", { server: ncs.server, user: ncs.user ?? '' }) : T("Saved on this phone, locked with your sync passphrase. Type the passphrase to connect and open the newest file.")),
       pw, h('div', { class: 'row' }, openBtn, h('button', { class: 'b ghost', type: 'button', onclick: () => { forgetLogin(); pickScreen(T("The saved login was removed from this phone.")); } }, T("Forget the saved login"))));
@@ -429,7 +432,7 @@ function unlockScreen(m, err, known) {
   // 0.10.2: your own last check-in can be continued as long as your computer has not brought it back (this page cannot see your computer, so you say so)
   const sure = h('input', { type: 'checkbox', id: 'resume-sure' }), goOn = h('button', { class: 'b', disabled: true, onclick: go }, T("Continue the errand"));
   sure.addEventListener('change', () => { goOn.disabled = !sure.checked; });
-  pass.addEventListener('keydown', (e) => e.key === 'Enter' && (!canContinue || sure.checked) && go());
+  pass.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (!canContinue || sure.checked) go(); } });
   page(h('h2', {}, T("Unlock")), h('p', { class: 'mini' }, (S.src ? S.src + '. ' : '') + T("Saved {when} from: {writer}. Version {rev}.", { when: new Date(st.updated).toLocaleString(localeTag()), writer: st.writer === 'phone' ? T("Phone") : T("Computer"), rev: st.rev })),
     canContinue ? h('div', { class: 'card' }, h('h3', { class: 'first' }, T("Your last check-in is still waiting for your computer")), h('p', {}, T("You checked in from this phone. This page cannot see your computer, so it cannot tell whether the computer has already brought your data back.")),
       h('label', { class: 'remember' }, sure, h('span', {}, T("My computer has not brought this data back yet"))),
@@ -444,7 +447,7 @@ function unlockScreen(m, err, known) {
 async function startApp() {
   if (S.started) return; S.started = true;
   $app.replaceChildren(h('p', { class: 'boot' }, T("Opening…")));
-  await import("./app.js?v=0.10.2");
+  await import("./app.js?v=0.11.0");
 }
 
 // ------------------------------------------------------------ install this page as an app (Android and other browsers that allow it)
