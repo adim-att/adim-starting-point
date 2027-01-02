@@ -16,6 +16,8 @@ import { aiRpc } from './ai-rpc.js';
 import { createGroupStore } from './group-store.js';
 import { groupRpc } from './group-rpc.js';
 import { insight } from './insight.js';
+import { parseMoneyImport, moneyImportPlan, trExport } from './money.js';
+import { taxMoneyView, taxValues, taxBulkPlan, taxCsvInspect, taxParseFile, taxParsePaste } from './taxlt.js';
 import { parseVcf } from './vcard.js';
 import { cleanUrl, hostOf, fetchFeed, cleanSettings as cleanFeeds, mergeItems, plain, FEED_LIMITS } from './feeds.js';
 
@@ -52,11 +54,14 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
   const readCache = () => { const c = readJson(fcFile, {}); return { items: Array.isArray(c.items) ? c.items : [], fetched: c.fetched && typeof c.fetched === 'object' ? c.fetched : {}, hidden: Array.isArray(c.hidden) ? c.hidden.slice(0, 500) : [] }; };
   const saveCache = (c) => writeJson(fcFile, c);
   // What goes into the phone file. The people list stays on this computer unless you chose to send it (People screen). The file says so, so that bringing the data back keeps the list here.
-  const forSync = (d) => (d.settings?.syncPeople ? d : { ...d, people: [], profile: { offers: [], needs: [] }, peopleOmitted: true });
+  // Money follows the same rule (0.13.0): it goes into the phone file only when you turned that on in the Money screen.
+  const forSync = (d) => { let o = d; if (!d.settings?.syncPeople) o = { ...o, people: [], profile: { offers: [], needs: [] }, peopleOmitted: true }; if (!d.settings?.syncMoney) o = { ...o, money: null, moneyOmitted: true }; return o; };
   /** Data that came back from the phone: if the phone did not have the people list, the one here stays. A person who is no longer in the list loses the link from a to-do. */
   const fromSync = (next, mine) => {
     if (next.peopleOmitted) { next.people = Array.isArray(mine?.people) ? mine.people : []; next.profile = mine?.profile ?? { offers: [], needs: [] }; }
     delete next.peopleOmitted;
+    if (next.moneyOmitted) next.money = mine?.money ?? null;     // the phone did not have Money: the one on this computer stays
+    delete next.moneyOmitted;
     const ids = new Set((next.people ?? []).map((p) => p.id));
     for (const t of next.todos) if (t.personId && !ids.has(t.personId)) t.personId = null;
     return next;
@@ -350,6 +355,18 @@ export function createService({ dir, def, publicKeys = LICENSE_PUBLIC_KEYS, lice
     },
 
     // ----- insight: only reads your own data and computes. Nothing here goes over the network.
+    // ----- money: the numbers for the Money screen, worked out from your own data. Nothing here goes over the network.
+    'money.view'(p) { needData(); const m = data.money; if (!m) return null; const d = new Date(now()), t = /^\d{4}-\d{2}-\d{2}$/.test(p?.today ?? '') ? p.today : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; return taxMoneyView(m, t, p?.tq); },
+    /** The values of the Tax planner (yours and the rule pack's), for the values screen. */
+    'money.taxValues'() { needData(); const d = new Date(now()), t = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; return taxValues(data.money?.tax ?? null, t); },
+    /** Reading a statement file or a pasted list for the Tax planner, and what adding it would do. Nothing changes until you confirm. */
+    'money.taxCsvInspect'({ text }) { needData(); return taxCsvInspect(text); },
+    'money.taxParse'({ kind, text, map, order }) { needData(); return kind === 'paste' ? taxParsePaste(text, order) : taxParseFile(text, map); },
+    'money.taxBulkCheck'({ op, today }) { needData(); const d = new Date(now()), t = /^\d{4}-\d{2}-\d{2}$/.test(today ?? '') ? today : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; return taxBulkPlan(data.money, op, t); },
+    /** What an import file would add to Money, without changing anything (the window asks you before it imports). */
+    'money.importCheck'({ text, opts }) { needData(); const imp = parseMoneyImport(text, data.money?.currency ?? 'EUR', opts); const r = moneyImportPlan(data.money ?? null, imp); return { counts: r.counts, skipped: imp.skipped, started: !data.money }; },
+    /** The tracker lines of a period as text for a file (CSV or JSON). */
+    'money.exportTracker'({ q, format }) { needData(); if (!data.money) throw new Error('money_off'); const csv = format !== 'json', today = new Date(now()).toISOString().slice(0, 10); return { filename: `adim-starting-point-tracker-${today}.${csv ? 'csv' : 'json'}`, mime: csv ? 'text/csv' : 'application/json', content: trExport(data.money, q, csv ? 'csv' : 'json') }; },
     'insight.get'() { needData(); const n = now(); return insight(view(def, data, n), n); },
     /** Adds people from a contacts file (.vcf) you chose: name, first email, first phone number. Nothing else is kept. */
     'people.importVcard'({ text, circle }) {

@@ -1,11 +1,12 @@
 // The user's data and the actions that change it. Pure: every action takes the state and returns a new one.
 import { compute } from './formula.js';
+import { moneyAct } from './taxlt.js';
 import { cleanEvent, calOf, emptyCalendar, mergeCalendar, dayNum, dayStr, minOf, fromMin, MAX_EVENTS } from './calendar.js';
 
 export const MARKERS = ['veryHigh', 'high', 'ongoing', 'today'];
 export const STATES = ['open', 'partly', 'done', 'failed'];   // failed: tried, and it cannot be done. It leaves the Board and the Today list, and never counts as finished.
 const closed = (t) => t.state === 'done' || t.state === 'failed';
-export const DATA_VERSION = 4;   // 2: the calendar (data.calendar). 3: purpose and circles, the people list, the giving floors (data.people, data.profile, settings.give). 4: "also helps" columns on a to-do (todo.also) and the activity log (data.log has more kinds)
+export const DATA_VERSION = 6;   // 2: the calendar (data.calendar). 3: purpose and circles, the people list, the giving floors (data.people, data.profile, settings.give). 4: "also helps" columns on a to-do (todo.also) and the activity log (data.log has more kinds). 5: Money (data.money, settings.syncMoney). 6: the Tax planner for Lithuania (money.tax, and an optional tax part on a Tracker line)
 export const PURPOSES = ['me', 'others', 'both'];            // who a to-do is for
 export const CIRCLES = ['family', 'near', 'online'];         // family and relatives, people near you (neighbours, friends, colleagues), people you reach online
 export const MAX_PEOPLE = 500, MAX_TAGS = 20, MAX_TAG = 40;
@@ -74,8 +75,8 @@ export function newData(def, now = Date.now()) {
   for (const c of def.columns) ratings[c.id] = { status: 50, prospect: 50 };
   return {
     dataVersion: DATA_VERSION, structureVersion: def.structureVersion, created: now,
-    ratings, todos: [], principles: [], notes: [], log: [], calendar: emptyCalendar(), people: [], profile: { offers: [], needs: [] },
-    settings: { overrides: { weights: {}, dependencies: {}, markers: {}, warningBelow: null }, day: { date: isoDay(now), careerShare: null, resolved: false }, give: { floors: {} }, syncPeople: false },
+    ratings, todos: [], principles: [], notes: [], log: [], calendar: emptyCalendar(), people: [], profile: { offers: [], needs: [] }, money: null,
+    settings: { overrides: { weights: {}, dependencies: {}, markers: {}, warningBelow: null }, day: { date: isoDay(now), careerShare: null, resolved: false }, give: { floors: {} }, syncPeople: false, syncMoney: false },
   };
 }
 
@@ -167,6 +168,7 @@ export function apply(def, data0, action, now = Date.now()) {
   if (!Array.isArray(data.calendar.deleted)) data.calendar.deleted = [];
   if (!Array.isArray(data.people)) data.people = [];                                                   // data from a version before the people list
   if (!data.profile || typeof data.profile !== 'object') data.profile = { offers: [], needs: [] };
+  if (data.money === undefined) data.money = null;                                                       // data from a version before Money
   for (const t of data.todos) if (t.pillar !== 'goals' && (t.purpose && t.purpose !== 'me' || t.circle || t.personId)) { t.purpose = 'me'; t.circle = null; t.personId = null; }   // "for others" belongs in Goals only
   const colIds = new Set(def.columns.map((c) => c.id));
   const pillars = new Set(def.pillars.map((p) => p.id));
@@ -330,7 +332,7 @@ export function apply(def, data0, action, now = Date.now()) {
       return data;
     case 'addNote': {
       const title = str(a.title, 120).trim(); if (!title) throw new Error('empty');
-      data.notes.push({ id: uid(), title, text: str(a.text, MAX_NOTES), todoId: a.todoId && find(data.todos, a.todoId) ? a.todoId : null, columnId: a.columnId && colIds.has(a.columnId) ? a.columnId : null, created: now, pinned: false });
+      data.notes.push({ id: uid(), title, text: str(a.text, MAX_NOTES), todoId: a.todoId && find(data.todos, a.todoId) ? a.todoId : null, columnId: a.columnId && colIds.has(a.columnId) ? a.columnId : null, created: now, pinned: false, ...(a.noAi ? { noAi: true } : {}) });
       return data;
     }
     case 'updateNote': {
@@ -478,6 +480,20 @@ export function apply(def, data0, action, now = Date.now()) {
       }
       if ('syncPeople' in a) data.settings.syncPeople = !!a.syncPeople;
       return data;
+    }
+    case 'money': { data.money = moneyAct(data.money, a.op, a.today ?? localIso(now)); return data; }   // every change of the Money screen; nothing about it goes into the activity log
+    case 'setMoneySync': data.settings.syncMoney = !!a.value; return data;                             // whether Money goes into the phone file (off unless you turn it on)
+    case 'moneyToTodo': {   // a Money line becomes a to-do in the Money column. Only the words you give, never amounts, and it is kept away from the AI helper.
+      const text = str(a.text, 300).trim(); if (!text) throw new Error('empty');
+      const out = apply(def, data, { type: 'addTodo', pillar: 'abilities', column: 'abilities.money', text, due: a.due ?? null, marker: a.marker ?? null }, now);
+      const made = out.todos[out.todos.length - 1]; made.noAi = true; return out;
+    }
+    case 'moneyToCalendar': {   // a reminder in the calendar: a title and a day, repeating monthly if you want. Kept away from the AI helper.
+      const title = str(a.title, 200).trim(); if (!title) throw new Error('empty');
+      const day = cleanDate(a.date); if (!day || day.length !== 10) throw new Error('bad_date');
+      const ev = cleanEvent({ title, allDay: true, start: day, end: day, rrule: a.monthly ? { freq: 'MONTHLY', interval: 1, monthly: { mode: 'day', day: +day.slice(8, 10) } } : null, reminders: [], noAi: true, color: 'amber' }, now);
+      if (data.calendar.events.length >= MAX_EVENTS) throw new Error('too_many_events');
+      data.calendar.events.push(ev); return data;
     }
     default: throw new Error('unknown_action');
   }

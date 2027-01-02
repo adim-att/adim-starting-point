@@ -1,5 +1,6 @@
 import { DATA_VERSION } from './model.js';
 import { migrate } from './migrate.js';
+import { cleanMoney } from './money.js';
 const q = (v) => { const s = String(v ?? ''); return /^[=+\-@\t\r]/.test(s) ? "'" + s : s; }; // stops spreadsheet formula injection
 const cell = (v) => `"${q(v).replace(/"/g, '""')}"`;
 const row = (a) => a.map(cell).join(',');
@@ -29,5 +30,7 @@ export function parseImport(obj, def) {
   const ids = new Set(def.columns.map((c) => c.id));
   for (const id of ids) if (!data.ratings[id]) data.ratings[id] = { status: 50, prospect: 50 };
   for (const id of Object.keys(data.ratings)) if (!ids.has(id)) { /* a column from another structure version: kept, ignored by the formula */ }
-  return data.dataVersion < DATA_VERSION ? migrate(data, DATA_VERSION) : data;   // an older backup or phone file gets the newer layout (the calendar part) added
+  const out = data.dataVersion < DATA_VERSION ? migrate(data, DATA_VERSION) : data;
+  try { out.money = cleanMoney(out.money); } catch { throw new Error('bad_file'); }   // Money is checked like everything else that comes from a file
+  return out;   // an older backup or phone file gets the newer layout (the calendar part) added
 }

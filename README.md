@@ -41,3 +41,7 @@ This repository and the program are proprietary. They are separate from [adim.cc
 ## Groups
 
 Group Mode (the Groups screen) keeps a shared, signed record of what a group of adults voluntarily intend (rules the members confirm, decisions by vote, tasks, notices), in a folder that the members sync themselves. It makes no network request. The code is in `core/group-*.js`; how it works is described on https://asp.adim.cc/groups-technical.
+
+Money (the Money screen, `core/money.js`) is a planning tool for figures the user types in: a day-by-day view for tight months (Fluctuation) and a monthly, yearly and five-yearly budget with a stockpile tracker (Budget). It makes no network request, never connects to a bank, never moves money, is not given to the AI helper, and is left out of the phone file unless the user switches that on. It is not financial advice.
+
+The Tax planner (inside Money; `core/taxpack.js`, `core/taxdata.js`, `core/taxlt.js`) is an optional estimate for people working in Lithuania on an individual activity certificate (income tax, Sodra contributions, VAT, what is set aside and what is free to spend). The rates live in one rule pack with a source and a check date for each value, and some values are marked "needs confirmation". It makes no network request, reads no website, is not given to the AI helper, and is left out of the phone file unless the user switches that on. It is an estimate, not tax advice.

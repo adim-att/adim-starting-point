@@ -2,17 +2,18 @@
 // It opens your encrypted sync file, then runs the same screens as the desktop app (ui/app.js and ui/style.css, copied here unchanged),
 // with a small service in this file in place of the desktop one. Your data and the sync passphrase stay in this page's memory:
 // nothing is stored in the browser except your look settings, the small notes that you put the install offer away, and whether you switched off the automatic check-in, (only if you tick "Remember on this phone") your cloud login, encrypted with your sync passphrase (savedlogin.js). Nothing is sent to me. If you connect a cloud, the encrypted file goes to that cloud and nowhere else.
-import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.12.0';
-import { view, apply, newData, needsCarryOver, DATA_VERSION } from './model.js?v=0.12.0';
-import { migrate } from './migrate.js?v=0.12.0';
-import { mergeCalendar } from './calendar.js?v=0.12.0';
-import { calendarRpc } from './calendar-rpc.js?v=0.12.0';
-import { nextcloud, dropboxStart, dropboxFinish, parseNcLoginQr } from './cloud.js?v=0.12.0';
-import { savedLoginExists, saveLogin, loadLogin, forgetLogin } from './savedlogin.js?v=0.12.0';
-import { insight } from './insight.js?v=0.12.0';
-import { installEnterKey } from './enter-key.js?v=0.12.0';
+import { openSync, sealSync, readSyncState, syncFileName, SYNC_NAME_RE, MAX_BYTES, isCalName, calFileName } from './syncfile.js?v=0.14.0';
+import { view, apply, newData, needsCarryOver, DATA_VERSION } from './model.js?v=0.14.0';
+import { migrate } from './migrate.js?v=0.14.0';
+import { mergeCalendar } from './calendar.js?v=0.14.0';
+import { calendarRpc } from './calendar-rpc.js?v=0.14.0';
+import { nextcloud, dropboxStart, dropboxFinish, parseNcLoginQr } from './cloud.js?v=0.14.0';
+import { savedLoginExists, saveLogin, loadLogin, forgetLogin } from './savedlogin.js?v=0.14.0';
+import { insight } from './insight.js?v=0.14.0';
+import { taxMoneyView } from './taxlt.js?v=0.14.0';
+import { installEnterKey } from './enter-key.js?v=0.14.0';
 installEnterKey();
-import { T, TN, N, setLanguage, chosenLanguage, localeTag, LANGS } from './i18n.js?v=0.12.0';
+import { T, TN, N, setLanguage, chosenLanguage, localeTag, LANGS } from './i18n.js?v=0.14.0';
 
 const h = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -62,6 +63,8 @@ const methods = {
   // the calendar: the same answers as on the computer (calendar-rpc.js). No reminders here: a web page cannot run in the background, and there is no server to push to it.
   ...calendarRpc({ def, get: () => S.data, put: (n) => { S.data = n; touch(); }, canEdit: () => {}, canShare: () => {}, remind: () => false, view: () => fullView() }),
   // Insight: the same worked-through answers as on the computer (insight.js), computed in this page from the data in this page's memory.
+  // Money (only present when it was put into the phone file on the computer): the numbers for the Money screen, worked out in this page.
+  'money.view': (p) => { const m = S.data.money; if (!m) return null; const d = new Date(), t = /^\d{4}-\d{2}-\d{2}$/.test(p?.today ?? '') ? p.today : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; return taxMoneyView(m, t, p?.tq); },
   'insight.get': () => { const n = Date.now(); return insight(view(def, S.data, n), n); },
   'passphrase.state': () => ({ set: false, enabled: false }),
   'license.check': () => ({ status: 'ok' }),
@@ -447,7 +450,7 @@ function unlockScreen(m, err, known) {
 async function startApp() {
   if (S.started) return; S.started = true;
   $app.replaceChildren(h('p', { class: 'boot' }, T("Opening…")));
-  await import("./app.js?v=0.12.0");
+  await import("./app.js?v=0.14.0");
 }
 
 // ------------------------------------------------------------ install this page as an app (Android and other browsers that allow it)

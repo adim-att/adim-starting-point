@@ -5,6 +5,8 @@
 //         Every to-do gets purpose 'me', no circle and no person, which is what it always was. Nothing is removed or changed.
 // 3 -> 4: a to-do can also help other Abilities columns, and the log records more than rating changes. Every to-do gets also: [] (it helps only its own column, which is what it always did).
 //         The log keeps what it had. Nothing is removed or changed.
+// 4 -> 5: Money. Adds data.money (null: not started) and settings.syncMoney (off). Nothing is removed or changed.
+// 5 -> 6: the Tax planner for Lithuania. Money gets tax: null (never asked). A Tracker line may get a tax part later; the lines you have stay as they are. Nothing is removed or changed.
 export const MIGRATIONS = [
   { from: 1, to: 2, run: (d) => ({ ...d, calendar: d.calendar && Array.isArray(d.calendar.events) ? d.calendar : { enabled: null, events: [], deleted: [] } }) },
   { from: 2, to: 3, run: (d) => ({
@@ -15,6 +17,8 @@ export const MIGRATIONS = [
     settings: { ...(d.settings ?? {}), give: d.settings?.give ?? { floors: {} }, syncPeople: d.settings?.syncPeople ?? false },
   }) },
   { from: 3, to: 4, run: (d) => ({ ...d, log: Array.isArray(d.log) ? d.log : [], todos: (d.todos ?? []).map((t) => ({ also: [], ...t })) }) },
+  { from: 4, to: 5, run: (d) => ({ ...d, money: d.money ?? null, settings: { ...(d.settings ?? {}), syncMoney: d.settings?.syncMoney ?? false } }) },
+  { from: 5, to: 6, run: (d) => ({ ...d, money: d.money && typeof d.money === 'object' ? { ...d.money, tax: d.money.tax ?? null } : d.money ?? null }) },
 ];
 
 export function migrate(data, target, migrations = MIGRATIONS, def = null) {

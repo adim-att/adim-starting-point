@@ -18,7 +18,10 @@ html.phone nav button.checkin{font-weight:600}
   html.phone nav .burger{display:block;position:absolute;right:6px;top:2px;width:48px;height:48px;text-align:center;line-height:48px;font-size:24px;border-radius:10px;cursor:pointer}
   html.phone nav .navlink,html.phone nav .lic,html.phone nav .spacer{display:none}
   html.phone nav.open{max-height:100vh;overflow:auto}
-  html.phone nav.open .navlink,html.phone nav.open .lic{display:block;padding:10px 12px;min-height:44px;line-height:24px}
+  html.phone nav.open .lic{display:block;padding:10px 12px;min-height:44px;line-height:24px}
+  html.phone nav.open .navlink{display:flex;padding:10px 12px;min-height:44px;line-height:24px}
+  html.phone nav .navhead{display:none}
+  html.phone nav.open .navhead{display:block;padding:12px 12px 2px}
   html.phone main{padding:12px 12px 70px}
   html.phone .topbar{position:static;margin:0 0 8px;background:none;padding:0}
 }

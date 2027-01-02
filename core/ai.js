@@ -113,7 +113,7 @@ export function runTool(name, args, ctx) {
   const { def, data, now } = ctx, p = ctx.perms;
   if (tool.cat) needCat(p, tool.cat);
   if (tool.write && !ctx.suggestOn) { const e = new Error('ai_suggest_off'); throw e; }
-  const vis = visibleData(data), v = view(def, { ...data, todos: vis.todos }, now), today = dayOf(now);
+  const vis = visibleData(data), v = view(def, { ...data, money: null, todos: vis.todos }, now), today = dayOf(now);
   switch (name) {
     case 'asp_overview': {
       const act = v.todos.filter((t) => t.state === 'open' || t.state === 'partly');
@@ -345,7 +345,7 @@ export function checkAction(def, data, action, now) { apply(def, structuredClone
 
 /** A plain-text picture of the allowed parts of the data, kept short enough for a small local model. */
 export function contextText(def, data, p, now, max = 9000) {
-  const vis = visibleData(data), v = view(def, { ...data, todos: vis.todos }, now), today = dayOf(now), parts = [];
+  const vis = visibleData(data), v = view(def, { ...data, money: null, todos: vis.todos }, now), today = dayOf(now), parts = [];
   parts.push(`Today is ${WD[new Date(now).getDay()]} ${today}.`);
   if (p.structure) {
     parts.push('ABILITIES (status/prospect, 0-100): ' + def.columns.map((c) => `${c.name} ${data.ratings[c.id]?.status ?? '?'}/${data.ratings[c.id]?.prospect ?? '?'}`).join('; ') + '.');
